@@ -1,0 +1,228 @@
+# Plass: project guide for Claude Code
+
+Plass is a full-stack ticketing app for theatre, concerts and comedy in Norway. Users pick seats on a
+live seat map, hold them for 10 minutes, pay (simulated), and get a QR ticket. Organisers (ADMIN) manage
+venues and events, see a sales dashboard, and can cancel an event, which refunds every booking for it.
+The UI is in English and Norwegian (Bokmål); prices are NOK, times Europe/Oslo.
+
+The core problem: **two people must never get the same seat, and money must never move twice.**
+
+## Architecture
+
+```
+backend/   Java 21, Spring Boot 4.1 (Web MVC, Data JPA / Hibernate 7, Validation, Security 7, Actuator)
+           PostgreSQL 17, Flyway, springdoc-openapi. Tests: JUnit 5, Mockito, AssertJ, MockMvc, Testcontainers
+frontend/  React 19, TypeScript, Vite, React Router, Tailwind CSS 4. No test runner; lint + type check only
+docker-compose.yml   db (postgres:17-alpine) + backend (:8080) + frontend (nginx, :3000 → proxies /api)
+.github/workflows/ci.yml   backend: ./mvnw -B verify   frontend: npm ci, npm run lint, npm run build
+scripts/pay-race.sh   manual double-pay check against a running stack
+```
+
+Backend packages (`backend/src/main/java/com/plass/`), one package per feature:
+
+| Package | Contents |
+| --- | --- |
+| `auth` | register/login, `TokenService` (HS256 JWT, 8h, issuer `plass`) |
+| `config` | `SecurityConfig` (stateless, OAuth2 resource server, `roles` claim → `ROLE_*`), `JwtProperties`, `AppConfig` (Clock etc.) |
+| `booking` | `Booking` (`@Version`), `BookingService` (hold → pay → cancel), `BookingExpiryJob`, `BookingRepository` |
+| `event` | `Event`, `Seat` (`@Version`), `SeatLayout` (tiers from venue plan), search specs |
+| `payment` | `PaymentGateway` (simulated), `RefundRequested` + `RefundListener` (`AFTER_COMMIT`) |
+| `admin` | dashboard, organiser event management, cancel event |
+| `venue`, `user` | venues with rows × seats, users with roles |
+| `seed` | `DemoDataSeeder` (`app.seed.enabled` / `SEED_DEMO_DATA`) |
+| `common` | `ApiException` (status + stable `code`), `GlobalExceptionHandler` (RFC 9457 problem details) |
+
+Frontend (`frontend/src/`): `pages/` (Events, Event + seat map, Checkout, MyTickets, Auth, `admin/`),
+`components/` (SeatMap, Countdown, SalesChart, TicketStub, Feedback, Layout…), `api/` (`client.ts` fetch
+wrapper → `ApiError` with `code`, `endpoints.ts`, `types.ts`), `auth/`, `i18n/` (`messages.ts`, `format.ts`).
+
+## Conventions
+
+- **Errors:** throw `ApiException.notFound / badRequest / conflict(code, message)`. `code` is a stable
+  UPPER_SNAKE identifier the frontend switches on (`HOLD_EXPIRED`, `EVENT_CLOSED`, `BOOKING_NOT_PENDING`…).
+  Never rename an existing code without updating the frontend.
+- **Transactions:** `@Transactional` on service methods, `readOnly = true` for queries. Controllers hold no
+  logic. `open-in-view` is off: load what a response needs inside the service.
+- **Time:** always `Instant.now(clock)` with the injected `Clock`; never `Instant.now()`. Tests use `MutableClock`.
+- **Schema:** owned by Flyway (`db/migration/V<n>__*.sql`); Hibernate is `ddl-auto: validate`.
+  Never edit an applied migration; add a new one.
+- **Config:** business limits live in `app.booking.*` (`hold-duration: 10m`, `max-seats-per-booking: 6`,
+  `cancellation-cutoff: 24h`) via `BookingProperties`; don't hard-code them.
+- **Comments** explain *why* (lock choice, race being prevented), in plain English.
+- **Frontend text:** every user-visible string goes in `i18n/messages.ts` for both `en` and `nb`.
+  `nb` is typed as `Messages`, so a missing key fails `npm run build`.
+- **Style:** small, focused changes. No new abstraction layers, frameworks or dependencies without a reason.
+
+## Critical business invariants
+
+Breaking any of these is a release blocker. Each has a test; keep it green and never weaken it.
+
+1. **A seat is never sold twice.** `Seat` has `@Version`; `holdSeats` flushes inside the method so the
+   conflict becomes `409` there. `hibernate.order_updates=true` gives a consistent lock order (no deadlocks).
+2. **A booking is never charged twice.** `pay()` loads the booking with `findByIdForUpdate`
+   (`PESSIMISTIC_WRITE`) and re-checks it is `PENDING` before charging.
+3. **A charge is never refunded twice, and never refunded for a rolled-back cancel.** Cancels publish
+   `RefundRequested`; `RefundListener` refunds only `AFTER_COMMIT`. User cancel relies on `Booking`'s
+   `@Version` (a concurrent second cancel fails at commit, so only one refund event survives); event
+   cancel takes pessimistic locks (rule 7).
+4. **Closed events accept no payments.** `pay()` checks `event.isOpenForBooking(now)` (cancelled or started)
+   → `409 EVENT_CLOSED`, before calling the gateway.
+5. **Holds expire after 10 minutes.** `BookingExpiryJob` expires each overdue hold in its own transaction
+   via `BookingService.expireHold` (locked re-check), so one conflict never rolls back the batch.
+6. **Users can cancel until 24 hours before the event** (`cancellation-cutoff`).
+7. **Event cancellation** locks active bookings (`findActiveByEventIdForUpdate`), waits for in-flight
+   payments, cancels everything and refunds every charge.
+
+Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`.
+
+## Build and test commands
+
+```bash
+# Backend (from backend/)
+./mvnw test                          # all tests
+./mvnw test -Dtest=BookingServiceTest   # one class; -Dtest='Class#method' for one method
+./mvnw -B verify                     # what CI runs
+
+# Frontend (from frontend/)
+npm ci
+npm run lint                         # eslint
+npm run build                        # tsc -b (type check, incl. translation completeness) + vite build
+npm run dev                          # dev server
+
+# Whole stack
+docker compose up --build            # http://localhost:3000, Swagger at /swagger-ui.html
+```
+
+**Docker is required for integration tests.** `IntegrationTest` uses
+`@Testcontainers(disabledWithoutDocker = true)`: without Docker those tests are **skipped, not failed**,
+and Maven still reports success. If `docker` is not on PATH with Docker Desktop on macOS, it lives in
+`/Applications/Docker.app/Contents/Resources/bin`; start Docker with `open -a Docker`.
+Always check the skipped count before reporting results:
+
+```bash
+grep -h "Tests run" target/surefire-reports/*.txt
+```
+
+## Agents (`.claude/agents/`)
+
+| Agent | Model | Edits files? | Use for |
+| --- | --- | --- | --- |
+| `backend-engineer` | sonnet | yes: `backend/src/main/**` | Spring endpoints, services, JPA, migrations |
+| `frontend-engineer` | sonnet | yes: `frontend/src/**` | pages, components, seat map, checkout, i18n |
+| `test-engineer` | sonnet | yes: `backend/src/test/**` | unit, integration, concurrency tests |
+| `devops-engineer` | sonnet | yes: Docker, compose, nginx, CI | build/deploy config, env vars, health checks |
+| `security-auditor` | opus | **no** | auth, JWT, roles, OWASP, secrets, rate limiting |
+| `concurrency-specialist` | opus | **no** | locking, transactions, races, money flows |
+| `code-reviewer` | opus | **no** | reviewing a diff before commit |
+
+The read-only agents have no Edit/Write tools. They keep Bash for `git diff`/`log`/`show` and `grep`;
+their prompts allow only read-only commands.
+
+### Delegation rules
+
+- **File ownership:** each editing agent only touches its own area (column above). A change that needs
+  both backend and frontend is split into two sequential tasks, never two agents on the same file.
+- **Never run two editing agents in parallel on overlapping files.** Read-only agents may run in parallel
+  with each other and with editing agents working on *other* files (see "Ordering and parallelism" below).
+  Builds and tests share `backend/target` and `frontend/dist`,
+  so only one agent at a time may run `./mvnw` or `npm run build`. Read-only agents run them only when
+  the caller asks.
+- **Money and seat flows** (`booking/`, `payment/`, `admin/AdminService` cancel, `Seat`, `Booking`, locking
+  queries): `concurrency-specialist` reviews the design *before* implementation and the diff *after*.
+- **Auth, roles, JWT, secrets, CORS, public endpoints:** `security-auditor` reviews before merge.
+- **Every change** ends with `code-reviewer` on the diff.
+- Read-only agents report findings; the main session (Team Lead, below) decides what to implement and
+  delegates it.
+
+## Team Lead workflow
+
+The main Claude session is the **Team Lead**. It plans, delegates to the agents above, keeps edits
+from colliding, checks results and delivers the final report. This is a standing instruction: delegate
+without being asked each time. Subagents cannot start other agents, so all coordination happens in the
+main session.
+
+### When to delegate
+- **Any change to application code, tests, Docker/CI or nginx** goes through the owning agent. The Team
+  Lead does not edit those files itself.
+- The Team Lead handles directly: answering questions, reading code, `git status`/`diff`, planning, and
+  edits to Claude configuration (`CLAUDE.md`, `.claude/`).
+- **Use only the agents the task needs.** A copy change in one page needs `frontend-engineer` +
+  `code-reviewer`, not all seven.
+
+### Routing
+
+| Task touches | Analysis first (read-only) | Implementation | Tests | Final review |
+| --- | --- | --- | --- | --- |
+| Seats, bookings, payment, refunds, expiry, event cancel, lock queries | `concurrency-specialist` | `backend-engineer` | `test-engineer` (integration + concurrency) | `code-reviewer` + `concurrency-specialist` on the diff |
+| Auth, JWT, roles, secrets, CORS, public endpoints, seed data | `security-auditor` | `backend-engineer` and/or `devops-engineer` | `test-engineer` (MockMvc / auth) | `code-reviewer` + `security-auditor` on the diff |
+| Other backend features / bugs | (none, or the relevant specialist if unsure) | `backend-engineer` | `test-engineer` | `code-reviewer` |
+| UI, seat map, checkout, i18n | (none) | `frontend-engineer` | lint + build by `frontend-engineer` | `code-reviewer` |
+| Docker, compose, nginx, CI, env vars | `security-auditor` if secrets/exposure change | `devops-engineer` | `devops-engineer` verifies; `test-engineer` if CI test steps change | `code-reviewer` |
+| Full-stack feature | specialist(s) as above | `backend-engineer` first (API), then `frontend-engineer` against it | `test-engineer` | `code-reviewer` |
+
+### Phases
+1. **Plan.** Read the relevant code, restate the goal, list affected areas, pick agents, and decide the
+   order. Branch per fix from `main`: `fix/<short-name>` or `feat/<short-name>`, one logical change per
+   PR. If you are on another branch with uncommitted work, stop and ask.
+2. **Analyse** (when the routing table calls for it). Run `security-auditor` and `concurrency-specialist`
+   **in parallel** when both apply. Turn their findings into a concrete plan. **Ask the user before
+   implementing** when findings widen the scope, require a design choice (e.g. rate-limiting approach,
+   new dependency), or change user-visible behaviour or the API contract.
+3. **Implement.** Smallest change that solves the problem. Each editing agent gets only its own area.
+4. **Test.** `test-engineer` adds or extends tests and runs the focused tests, then the full suite with
+   Docker, reporting run/failed/skipped. For bugs in money or seat flows, prefer a failing test first:
+   `test-engineer` writes it and shows it failing, then `backend-engineer` fixes, then `test-engineer`
+   re-runs. Frontend changes: `npm run lint && npm run build`.
+5. **Review.** `code-reviewer` on `git diff` (and `git diff --staged`), plus the specialist from the
+   routing table, **in parallel**, read-only. Give the reviewers the original goal and the analysis
+   findings, so they can check the fix addresses them.
+6. **Fix loop.** Each confirmed finding goes back to the agent that owns the file. After the fixes,
+   `test-engineer` re-runs the affected and full tests, and the reviewers re-check the new diff.
+   Repeat until there are no BLOCKER/HIGH findings. After **3 rounds** without convergence, stop and
+   report to the user. If a finding is wrong, the Team Lead rejects it with a written reason in the report;
+   never silently ignore one.
+7. **Deliver** the final report (below). **Commit, push, open a PR or merge only when the user explicitly
+   asks.** The user usually commits.
+
+### Ordering and parallelism
+- **Parallel:** independent read-only work (analyses, reviews) with each other. Editing agents only when
+  their file areas *and* build directories are disjoint: `frontend-engineer` (frontend/, `frontend/dist`)
+  may run alongside `backend-engineer` or `test-engineer` (`backend/target`) when the frontend work
+  doesn't depend on a pending API change.
+- **Sequential:** `backend-engineer` → `test-engineer` (shared `backend/target`, tests need the code);
+  API change → frontend that uses it; implementation → review; fix → re-test → re-review.
+  `devops-engineer` runs alone while it builds images (it reads the whole source tree).
+- **Never** two agents on the same file at once, even read-only agents while an edit is in progress on a
+  file they are reviewing: review the finished diff, not a moving target.
+- Wait for an editing agent to finish and check its report before starting the next agent on that area.
+
+### Briefing agents
+Agents start without this conversation. Every brief includes: the goal and why; the branch; exact
+files/areas they own for this task (and what not to touch); relevant findings from earlier phases;
+acceptance criteria (behaviour + tests); and which commands to run, or that they must not run builds.
+Remind them that business rules in "Critical business invariants" must hold.
+
+### Verifying agent claims
+Don't relay a result you haven't checked. After agents finish: look at `git status` / `git diff` to confirm
+only the expected files changed and that ownership was respected; confirm test counts in
+`backend/target/surefire-reports/*.txt` (run / failed / skipped). Re-run the tests yourself if anything is
+unclear. Any skipped integration tests mean "not verified", not "passed".
+
+### Final report to the user
+1. **Summary:** what was done and whether the goal is met.
+2. **Per agent:** what each agent contributed (analysis findings, changes, review verdict), in order.
+3. **Changed files:** path + one-line reason, grouped by agent.
+4. **Tests and checks:** exact commands, run/failed/skipped, lint/build results, or "not run" with the
+   reason.
+5. **Review outcome:** findings fixed, findings rejected (with reason), rounds taken.
+6. **Open items / risks**, and decisions waiting on the user.
+7. A proposed commit message. Nothing is committed until the user approves.
+
+## Hard rules
+
+- Never claim tests passed unless they were run in this session and the output was read (skips count).
+- Never delete, `@Disabled`, or loosen an existing test or assertion to make a change pass.
+- Never weaken security (permitAll additions, shorter secrets, disabled checks) without explicit approval.
+- Never move a refund or charge inside a transaction that can still roll back.
+- Never deploy, touch production resources, or change shared infrastructure without approval.
+- `MULAKAT_REHBERI.md` is gitignored on purpose: never commit it. Never commit `.env*` files.
