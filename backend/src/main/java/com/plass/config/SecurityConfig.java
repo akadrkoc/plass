@@ -1,6 +1,7 @@
 package com.plass.config;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -49,11 +50,24 @@ public class SecurityConfig {
 
     @Bean
     SecretKey jwtSigningKey(JwtProperties properties) {
-        byte[] secret = properties.secret().getBytes(StandardCharsets.UTF_8);
-        if (secret.length < 32) {
-            throw new IllegalStateException("app.jwt.secret must be at least 32 bytes for HS256");
+        return new SecretKeySpec(validatedSecret(properties.secret()), "HmacSHA256");
+    }
+
+    /** Rejects missing, short or copied-example secrets so the app never signs tokens with a public key. */
+    static byte[] validatedSecret(String secret) {
+        String hint = " Generate one with: openssl rand -base64 48";
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException("app.jwt.secret (JWT_SECRET) is not set." + hint);
         }
-        return new SecretKeySpec(secret, "HmacSHA256");
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < 32) {
+            throw new IllegalStateException("app.jwt.secret (JWT_SECRET) must be at least 32 bytes for HS256." + hint);
+        }
+        if (secret.toLowerCase(Locale.ROOT).contains("change-me")) {
+            throw new IllegalStateException(
+                    "app.jwt.secret (JWT_SECRET) contains 'change-me', which looks like a copied example value." + hint);
+        }
+        return bytes;
     }
 
     @Bean

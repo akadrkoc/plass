@@ -144,8 +144,8 @@ public class DemoDataSeeder implements ApplicationRunner {
         demoBooking(demo, events.get("swan"), "B", 3, now.minus(Duration.ofDays(1)), false);
         demoBooking(demo, events.get("indie"), "F", 2, now.minus(Duration.ofDays(5)), true);
 
-        log.info("Demo data created: {} venues, {} events, {} bookings. Log in as demo@plass.dev / Demo1234! "
-                + "or admin@plass.dev / Admin123!", venueRepository.count(), events.size(), bookingRepository.count());
+        log.info("Demo data created: {} venues, {} events, {} bookings. Demo accounts are documented in the README.",
+                venueRepository.count(), events.size(), bookingRepository.count());
     }
 
     private User user(String email, String password, String fullName, Role role, Instant now) {

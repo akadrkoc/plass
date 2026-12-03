@@ -8,9 +8,10 @@ services:
     environment:
       POSTGRES_DB: plass
       POSTGRES_USER: plass
-      POSTGRES_PASSWORD: plass
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required: copy .env.example to .env and set it}"
     ports:
-      - "5432:5432"
+      # Loopback only: reachable from this machine, not from the network
+      - "127.0.0.1:5432:5432"
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
@@ -24,17 +25,20 @@ services:
     environment:
       DB_URL: jdbc:postgresql://db:5432/plass
       DB_USERNAME: plass
-      DB_PASSWORD: plass
-      JWT_SECRET: ${JWT_SECRET:-local-docker-secret-change-me-0123456789}
-      SEED_DEMO_DATA: "true"
+      DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required: copy .env.example to .env and set it}"
+      JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required: copy .env.example to .env and set it (generate one with: openssl rand -base64 48)}"
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       db:
         condition: service_healthy
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        VITE_DEMO_MODE: ${VITE_DEMO_MODE:-false}
     ports:
       - "3000:80"
     depends_on:
