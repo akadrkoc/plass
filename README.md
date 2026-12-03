@@ -68,13 +68,26 @@ stateDiagram-v2
 
 ## Run it
 
-You only need Docker:
+You only need Docker. Create your local config first (`.env` is git-ignored):
 
 ```bash
+cp .env.example .env
+# edit .env: set JWT_SECRET (generate one with: openssl rand -base64 48) and DB_PASSWORD
 docker compose up --build
 ```
 
-Then open **http://localhost:3000**. The database is filled with demo data on first start.
+`docker compose` refuses to start while `JWT_SECRET` or `DB_PASSWORD` is empty, so there is no built-in
+default secret. Then open **http://localhost:3000**. The database and API ports are bound to
+`127.0.0.1` only.
+
+**Upgrading from an older checkout?** An existing `db-data` volume was seeded under the old default, so it
+already contains the demo accounts, and setting `SEED_DEMO_DATA=false` does not delete them. Run
+`docker compose down -v` first to start fresh (this deletes the local database). Only if you want to keep
+your local data, set `DB_PASSWORD=plass` in `.env`: PostgreSQL ignores `POSTGRES_PASSWORD` once the volume exists.
+
+**Local demo.** For demo data and one-click demo logins, set both `SEED_DEMO_DATA=true` and
+`VITE_DEMO_MODE=true` in `.env` (both are `false` in `.env.example`). The accounts below exist only with
+`SEED_DEMO_DATA=true`; never enable it in a real deployment.
 
 | Account | Email | Password |
 | --- | --- | --- |
@@ -86,13 +99,16 @@ Swagger UI: http://localhost:3000/swagger-ui.html (log in via `/api/auth/login`,
 ### Local development
 
 ```bash
-docker compose up -d db                     # PostgreSQL only
-cd backend && ./mvnw spring-boot:run        # API on http://localhost:8080
-cd frontend && npm install && npm run dev   # UI on http://localhost:5173 (proxies /api to 8080)
+export JWT_SECRET=$(openssl rand -base64 48) DB_PASSWORD=<same value as in .env>
+# (a new JWT_SECRET per shell means tokens from an earlier run stop working after a restart)
+docker compose up -d db                     # PostgreSQL only (uses DB_PASSWORD from your shell or .env)
+cd backend && ./mvnw spring-boot:run        # API on http://localhost:8080 (add SEED_DEMO_DATA=true for demo data)
+cd frontend && npm install && npm run dev   # UI on http://localhost:5173 (proxies /api to 8080; prefix VITE_DEMO_MODE=true for the demo logins, together with SEED_DEMO_DATA=true above)
 ```
 
-Configuration is read from environment variables: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`
-(at least 32 bytes) and `SEED_DEMO_DATA`.
+Configuration is read from environment variables. Required: `JWT_SECRET` (at least 32 bytes, not a
+placeholder; the backend fails to start otherwise) and `DB_PASSWORD`. Optional: `DB_URL`, `DB_USERNAME`,
+`SEED_DEMO_DATA` (default `false`) and, for the frontend build, `VITE_DEMO_MODE` (default `false`).
 
 ## Tests
 

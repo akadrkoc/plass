@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/plass}
     username: ${DB_USERNAME:plass}
-    password: ${DB_PASSWORD:plass}
+    password: ${DB_PASSWORD}
   jpa:
     open-in-view: false
     hibernate:
@@ -23,8 +23,10 @@ spring:
 
 app:
   jwt:
-    # Override in every real environment: JWT_SECRET must be at least 32 bytes.
-    secret: ${JWT_SECRET:dev-only-secret-change-me-0123456789abcdef}
+    # Required: the empty default only lets the startup check report a clear error.
+    # JWT_SECRET must be set, at least 32 bytes, and must not be a copied example value
+    # (generate one with: openssl rand -base64 48). The app refuses to start otherwise.
+    secret: ${JWT_SECRET:}
     ttl: 8h
     issuer: plass
   booking:
@@ -33,7 +35,7 @@ app:
     cancellation-cutoff: 24h      # confirmed tickets can be cancelled until 24h before the event
     expiry-check-interval-ms: 30000
   seed:
-    enabled: ${SEED_DEMO_DATA:true}
+    enabled: ${SEED_DEMO_DATA:false}
 
 server:
   forward-headers-strategy: framework   # honour X-Forwarded-* headers when running behind nginx

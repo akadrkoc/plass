@@ -89,9 +89,14 @@ npm run lint                         # eslint
 npm run build                        # tsc -b (type check, incl. translation completeness) + vite build
 npm run dev                          # dev server
 
-# Whole stack
+# Whole stack (needs a .env: cp .env.example .env, then set JWT_SECRET and DB_PASSWORD)
 docker compose up --build            # http://localhost:3000, Swagger at /swagger-ui.html
 ```
+
+`JWT_SECRET` and `DB_PASSWORD` have no defaults: the backend refuses to start without them, and with a
+`JWT_SECRET` that is blank, shorter than 32 bytes, or contains `change-me`. Demo data (`SEED_DEMO_DATA`) and
+the demo logins (`VITE_DEMO_MODE`, build-time) are off unless `.env` turns them on. Integration tests set
+their own `app.jwt.secret` in `IntegrationTest`; never add a default secret back to `application.yml`.
 
 **Docker is required for integration tests.** `IntegrationTest` uses
 `@Testcontainers(disabledWithoutDocker = true)`: without Docker those tests are **skipped, not failed**,

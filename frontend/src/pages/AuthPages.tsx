@@ -3,10 +3,15 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 import { useAuth } from '../auth/AuthContext'
 import { useI18n } from '../i18n/I18nContext'
 
-const DEMO_ACCOUNTS = [
-  { role: 'buyer', email: 'demo@plass.dev', password: 'Demo1234!' },
-  { role: 'organiser', email: 'admin@plass.dev', password: 'Admin123!' },
-] as const
+// Build-time opt-in. Vite inlines the value, so with demo mode off the credentials are tree-shaken out of the bundle.
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true'
+
+const DEMO_ACCOUNTS = DEMO_MODE
+  ? ([
+      { role: 'buyer', email: 'demo@plass.dev', password: 'Demo1234!' },
+      { role: 'organiser', email: 'admin@plass.dev', password: 'Admin123!' },
+    ] as const)
+  : []
 
 /** Only follow same-site paths after login (avoids open redirects). */
 function useNextPath() {
@@ -67,32 +72,34 @@ export function LoginPage() {
         </button>
       </form>
 
-      <div className="mt-8 rounded-2xl border border-line bg-paper p-4">
-        <p className="font-semibold">{t.auth.demoTitle}</p>
-        <p className="text-sm text-ink-soft">{t.auth.demoBody}</p>
-        <ul className="mt-3 space-y-2">
-          {DEMO_ACCOUNTS.map((account) => (
-            <li key={account.email} className="flex items-center justify-between gap-3 text-sm">
-              <span>
-                <span className="font-semibold">{account.role === 'buyer' ? t.auth.demoBuyer : t.auth.demoOrganiser}</span>
-                <span className="block text-ink-soft">
-                  {account.email} / {account.password}
+      {DEMO_MODE && (
+        <div className="mt-8 rounded-2xl border border-line bg-paper p-4">
+          <p className="font-semibold">{t.auth.demoTitle}</p>
+          <p className="text-sm text-ink-soft">{t.auth.demoBody}</p>
+          <ul className="mt-3 space-y-2">
+            {DEMO_ACCOUNTS.map((account) => (
+              <li key={account.email} className="flex items-center justify-between gap-3 text-sm">
+                <span>
+                  <span className="font-semibold">{account.role === 'buyer' ? t.auth.demoBuyer : t.auth.demoOrganiser}</span>
+                  <span className="block text-ink-soft">
+                    {account.email} / {account.password}
+                  </span>
                 </span>
-              </span>
-              <button
-                type="button"
-                className="btn btn-quiet px-3 py-1.5 text-sm"
-                onClick={() => {
-                  setEmail(account.email)
-                  setPassword(account.password)
-                }}
-              >
-                {t.auth.fillIn}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
+                <button
+                  type="button"
+                  className="btn btn-quiet px-3 py-1.5 text-sm"
+                  onClick={() => {
+                    setEmail(account.email)
+                    setPassword(account.password)
+                  }}
+                >
+                  {t.auth.fillIn}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <p className="mt-6 text-center text-sm">
         {t.auth.newHere}{' '}

@@ -1,5 +1,8 @@
 package com.plass.support;
 
+import java.security.SecureRandom;
+import java.util.Base64;
+
 import com.plass.auth.TokenService;
 import com.plass.event.EventService;
 import com.plass.event.SeatRepository;
@@ -34,6 +37,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Testcontainers(disabledWithoutDocker = true)
 public abstract class IntegrationTest {
 
+    /** Random per JVM, never committed: a literal test secret could be copied into a real deployment. */
+    private static final String JWT_SECRET = randomSecret();
+
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
 
     @DynamicPropertySource
@@ -42,6 +48,13 @@ public abstract class IntegrationTest {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("app.jwt.secret", () -> JWT_SECRET);
+    }
+
+    private static String randomSecret() {
+        byte[] bytes = new byte[48];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getEncoder().encodeToString(bytes);
     }
 
     @Autowired
