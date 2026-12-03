@@ -19,3 +19,4 @@ MULAKAT_REHBERI.md
 .claude/settings.local.json
 .claude/worktrees/
 CLAUDE.local.md
+.claude/agent-memory-local/
