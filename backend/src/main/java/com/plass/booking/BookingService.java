@@ -120,6 +120,10 @@ public class BookingService {
             throw ApiException.conflict("HOLD_EXPIRED",
                     "Your seat reservation has expired. Please select your seats again.");
         }
+        // A hold can outlive the event being open: it may have been cancelled, or have started.
+        if (!booking.getEvent().isOpenForBooking(now)) {
+            throw ApiException.conflict("EVENT_CLOSED", "This event is no longer open for booking");
+        }
 
         PaymentResult payment = paymentGateway.charge(booking.getReference(), booking.getTotalAmount());
         if (!payment.successful()) {
@@ -183,8 +187,8 @@ public class BookingService {
     @Transactional
     public int cancelActiveBookingsForEvent(Long eventId) {
         Instant now = Instant.now(clock);
-        List<Booking> active = bookingRepository.findByEventIdAndStatusIn(eventId,
-                List.of(BookingStatus.PENDING, BookingStatus.CONFIRMED));
+        // Locked, so a payment that is in progress finishes first; its booking is then cancelled and refunded.
+        List<Booking> active = bookingRepository.findActiveByEventIdForUpdate(eventId);
         active.forEach(booking -> cancelAndRefund(booking, now));
         return active.size();
     }

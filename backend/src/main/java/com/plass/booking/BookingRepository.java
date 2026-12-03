@@ -33,7 +33,18 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     List<Booking> findByUserIdAndEventIdAndStatus(Long userId, Long eventId, BookingStatus status);
 
-    List<Booking> findByEventIdAndStatusIn(Long eventId, Collection<BookingStatus> statuses);
+    /**
+     * Pending and paid bookings of an event, locked like {@link #findByIdForUpdate}. Used when an event
+     * is cancelled, so it waits for payments in progress instead of failing on a version conflict.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select b from Booking b
+            where b.event.id = :eventId
+              and b.status in (com.plass.booking.BookingStatus.PENDING, com.plass.booking.BookingStatus.CONFIRMED)
+            order by b.id
+            """)
+    List<Booking> findActiveByEventIdForUpdate(@Param("eventId") Long eventId);
 
     /** Ids of the oldest overdue holds first; the expiry job then handles each one on its own. */
     @Query("""

@@ -178,6 +178,32 @@ class BookingServiceTest {
         assertThat(response.cancellable()).isTrue();
     }
 
+    @Test
+    void cannotPayForACancelledEvent() {
+        Booking booking = Booking.hold("PLS-TEST06", user(), event, List.of(seat("A1")), NOW.minusSeconds(30),
+                Duration.ofMinutes(10));
+        event.cancel();
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+
+        assertThatThrownBy(() -> service.pay(USER_ID, 1L))
+                .isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.getCode()).isEqualTo("EVENT_CLOSED"));
+        verifyNoInteractions(paymentGateway);
+    }
+
+    @Test
+    void cannotPayOnceTheEventHasStarted() {
+        // Seats held 5 minutes before the start: the hold is still valid, but the show has begun.
+        event = eventStartingAt(NOW.minus(Duration.ofMinutes(2)));
+        seats = SeatLayout.generate(event, venue);
+        Booking booking = Booking.hold("PLS-TEST07", user(), event, List.of(seat("A1")),
+                NOW.minus(Duration.ofMinutes(7)), Duration.ofMinutes(10));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+
+        assertThatThrownBy(() -> service.pay(USER_ID, 1L))
+                .isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.getCode()).isEqualTo("EVENT_CLOSED"));
+        verifyNoInteractions(paymentGateway);
+    }
+
     private Event eventStartingAt(Instant startsAt) {
         return new Event("Concert", "Description", EventCategory.CONCERT, venue, startsAt,
                 new BigDecimal("300.00"), new BigDecimal("200.00"), new BigDecimal("100.00"), NOW);
