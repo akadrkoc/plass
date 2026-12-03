@@ -27,7 +27,7 @@ The main engineering problem is the one every real box office has: **two people 
 - Dashboard: revenue, tickets sold, a 14-day sales chart and the latest bookings
 - Create venues with a seating plan (rows × seats per row)
 - Create events; seats are generated from the venue plan (front rows VIP, then Premium, then Standard)
-- Cancel an event, which cancels and refunds every booking for it
+- Cancel an event before it starts, which cancels and refunds every booking for it
 
 ## How double booking is prevented
 
@@ -50,6 +50,7 @@ stateDiagram-v2
 3. **Hold, then pay.** A booking starts as `PENDING` with an `expiresAt`. A scheduled job
    (`BookingExpiryJob`) releases overdue holds. `Booking` also has a `@Version`, so "user pays" and
    "hold expires" can't both win.
+   Cancelling an event locks the event row, so a hold made during the cancel is either included or refused.
 4. **Proven by a test.** `BookingConcurrencyTest` starts 20 threads that try to hold the same seat at
    the same moment against a real PostgreSQL database (Testcontainers) and asserts that **exactly one**
    succeeds. A second test checks that different seats can still be booked in parallel.

@@ -70,8 +70,15 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
 5. **Holds expire after 10 minutes.** `BookingExpiryJob` expires each overdue hold in its own transaction
    via `BookingService.expireHold` (locked re-check), so one conflict never rolls back the batch.
 6. **Users can cancel until 24 hours before the event** (`cancellation-cutoff`).
-7. **Event cancellation** locks active bookings (`findActiveByEventIdForUpdate`), waits for in-flight
-   payments, cancels everything and refunds every charge.
+7. **Event cancellation** first locks the event row with a real `FOR UPDATE`
+   (`EventRepository.findByIdForUpdate`, native query), so concurrent cancels and new holds wait. It then
+   locks active bookings (`findActiveByEventIdForUpdate`), waits for in-flight payments, cancels everything
+   and refunds every charge. It is refused once the event has started (`409 EVENT_ALREADY_STARTED`).
+   **Any code that inserts a booking must first take `findByIdForShare` on its event** (as `holdSeats`
+   does, as its first statement); otherwise a booking created during a cancel can be missed.
+   **Global lock order: event → booking → seat.** `pay` and expiry start at the booking (`FOR UPDATE`);
+   user cancel is optimistic (`@Version`, no row lock). None of them lock the event; never add an event
+   lock after a booking lock.
 
 Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`.
 

@@ -76,10 +76,18 @@ public class AdminService {
     /** Cancels the event and every active booking for it (paid ones are refunded). */
     @Transactional
     public AdminEventResponse cancelEvent(Long eventId) {
-        Event event = eventRepository.findWithVenueById(eventId)
+        // The event row lock must be the first statement: concurrent cancels and new holds wait here. It
+        // has to be the first load of the event, because a query (JPQL or native) does not refresh an
+        // entity that is already in the persistence context.
+        Event event = eventRepository.findByIdForUpdate(eventId)
                 .orElseThrow(() -> ApiException.notFound("Event", eventId));
+        Instant now = Instant.now(clock);
         if (event.getStatus() == EventStatus.CANCELLED) {
             throw ApiException.conflict("EVENT_ALREADY_CANCELLED", "This event is already cancelled");
+        }
+        if (!now.isBefore(event.getStartsAt())) {
+            throw ApiException.conflict("EVENT_ALREADY_STARTED",
+                    "This event has already started and can no longer be cancelled");
         }
         event.cancel();
         bookingService.cancelActiveBookingsForEvent(eventId);

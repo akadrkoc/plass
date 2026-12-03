@@ -1,6 +1,7 @@
 package com.plass.support;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -31,11 +32,13 @@ public class TestDataFactory {
     private final SeatRepository seatRepository;
     private final EventService eventService;
     private final TokenService tokenService;
+    private final Clock clock;
     private final String passwordHash;
 
     public TestDataFactory(UserRepository userRepository, VenueRepository venueRepository,
             SeatRepository seatRepository, EventService eventService, TokenService tokenService,
-            PasswordEncoder passwordEncoder) {
+            PasswordEncoder passwordEncoder, Clock clock) {
+        this.clock = clock;
         this.userRepository = userRepository;
         this.venueRepository = venueRepository;
         this.seatRepository = seatRepository;
@@ -58,13 +61,13 @@ public class TestDataFactory {
     }
 
     public Event eventStartingIn(Duration startsIn) {
-        Venue venue = venueRepository.save(new Venue("Test Hall", "Testville", "Main Street 1", 3, 4, Instant.now()));
+        Venue venue = venueRepository.save(new Venue("Test Hall", "Testville", "Main Street 1", 3, 4, Instant.now(clock)));
         return eventService.create(new CreateEventRequest(
                 "Test Event " + UUID.randomUUID(),
                 "An event created by a test",
                 EventCategory.CONCERT,
                 venue.getId(),
-                Instant.now().plus(startsIn),
+                Instant.now(clock).plus(startsIn),
                 new BigDecimal("300.00"),
                 new BigDecimal("200.00"),
                 new BigDecimal("100.00")));
@@ -85,6 +88,6 @@ public class TestDataFactory {
 
     private User createUser(Role role) {
         String email = role.name().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID() + "@test.dev";
-        return userRepository.save(new User(email, passwordHash, "Test " + role.name(), role, Instant.now()));
+        return userRepository.save(new User(email, passwordHash, "Test " + role.name(), role, Instant.now(clock)));
     }
 }
