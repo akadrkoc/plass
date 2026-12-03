@@ -9,6 +9,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import com.plass.admin.AdminService;
 import com.plass.common.ApiException;
 import com.plass.event.Event;
 import com.plass.event.SeatStatus;
@@ -22,6 +23,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -36,6 +38,9 @@ class BookingConcurrencyTest extends IntegrationTest {
 
     @Autowired
     private BookingService bookingService;
+
+    @Autowired
+    private AdminService adminService;
 
     @MockitoSpyBean
     private PaymentGateway paymentGateway;
@@ -90,6 +95,50 @@ class BookingConcurrencyTest extends IntegrationTest {
                 .filteredOn(result -> !result.equals("PAID"))
                 .containsOnly("BOOKING_NOT_PENDING");
         verify(paymentGateway, times(1)).charge(eq(booking.reference()), any());
+    }
+
+    @Test
+    void cancellingAnEventWhilePeopleArePayingRefundsEveryCharge() throws Exception {
+        Event event = data.upcomingEvent();
+        List<User> users = new ArrayList<>();
+        List<Long> bookingIds = new ArrayList<>();
+        for (String seat : List.of("A1", "A2", "A3", "A4", "B1", "B2")) {
+            User user = data.user();
+            users.add(user);
+            bookingIds.add(bookingService.holdSeats(user.getId(),
+                    new HoldSeatsRequest(event.getId(), data.seatIds(event, seat))).id());
+        }
+
+        List<Callable<String>> tasks = new ArrayList<>();
+        tasks.add(() -> {
+            adminService.cancelEvent(event.getId());
+            return "EVENT_CANCELLED";
+        });
+        for (int i = 0; i < users.size(); i++) {
+            User user = users.get(i);
+            Long bookingId = bookingIds.get(i);
+            tasks.add(() -> tryToPay(user, bookingId));
+        }
+
+        List<String> results = runAtTheSameTime(tasks);
+
+        // The organiser's cancellation must always succeed, whatever the timing ...
+        assertThat(results.getFirst()).isEqualTo("EVENT_CANCELLED");
+        assertThat(results.subList(1, results.size())).allMatch(
+                result -> List.of("PAID", "BOOKING_NOT_PENDING", "EVENT_CLOSED").contains(result));
+        // ... every booking ends up cancelled ...
+        for (int i = 0; i < users.size(); i++) {
+            assertThat(bookingService.findMyBooking(users.get(i).getId(), bookingIds.get(i)).status())
+                    .isEqualTo(BookingStatus.CANCELLED);
+        }
+        // ... and everyone who managed to pay gets their money back.
+        assertThat(invocations("refund")).isEqualTo(invocations("charge"));
+    }
+
+    private long invocations(String method) {
+        return mockingDetails(paymentGateway).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals(method))
+                .count();
     }
 
     private String tryToPay(User user, Long bookingId) {
