@@ -88,7 +88,7 @@ class BookingServiceTest {
 
     @Test
     void rejectsEventsThatAlreadyStarted() {
-        when(eventRepository.findById(EVENT_ID)).thenReturn(Optional.of(eventStartingAt(NOW.minusSeconds(60))));
+        when(eventRepository.findByIdForShare(EVENT_ID)).thenReturn(Optional.of(eventStartingAt(NOW.minusSeconds(60))));
 
         assertThatThrownBy(() -> service.holdSeats(USER_ID, new HoldSeatsRequest(EVENT_ID, List.of(1L))))
                 .isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.getCode()).isEqualTo("EVENT_CLOSED"));
@@ -96,7 +96,7 @@ class BookingServiceTest {
 
     @Test
     void rejectsSeatsThatDoNotBelongToTheEvent() {
-        when(eventRepository.findById(EVENT_ID)).thenReturn(Optional.of(event));
+        when(eventRepository.findByIdForShare(EVENT_ID)).thenReturn(Optional.of(event));
         when(seatRepository.findByEventIdAndIdIn(any(), any())).thenReturn(List.of(seat("A1")));
 
         assertThatThrownBy(() -> service.holdSeats(USER_ID, new HoldSeatsRequest(EVENT_ID, List.of(1L, 999L))))
@@ -106,7 +106,7 @@ class BookingServiceTest {
     @Test
     void tellsTheUserWhichSeatsAreAlreadyTaken() {
         seat("A1").hold(); // someone else is paying for A1
-        when(eventRepository.findById(EVENT_ID)).thenReturn(Optional.of(event));
+        when(eventRepository.findByIdForShare(EVENT_ID)).thenReturn(Optional.of(event));
         when(seatRepository.findByEventIdAndIdIn(any(), any())).thenReturn(List.of(seat("A1"), seat("A2")));
 
         assertThatThrownBy(() -> service.holdSeats(USER_ID, new HoldSeatsRequest(EVENT_ID, List.of(1L, 2L))))
@@ -116,7 +116,7 @@ class BookingServiceTest {
 
     @Test
     void holdsAvailableSeatsForTenMinutes() {
-        when(eventRepository.findById(EVENT_ID)).thenReturn(Optional.of(event));
+        when(eventRepository.findByIdForShare(EVENT_ID)).thenReturn(Optional.of(event));
         when(seatRepository.findByEventIdAndIdIn(any(), any())).thenReturn(List.of(seat("C3"), seat("A1")));
         when(userRepository.getReferenceById(USER_ID)).thenReturn(user());
         when(referenceGenerator.next()).thenReturn("PLS-TEST01");
@@ -133,7 +133,7 @@ class BookingServiceTest {
 
     @Test
     void aLostRaceIsReportedAsSeatsUnavailable() {
-        when(eventRepository.findById(EVENT_ID)).thenReturn(Optional.of(event));
+        when(eventRepository.findByIdForShare(EVENT_ID)).thenReturn(Optional.of(event));
         when(seatRepository.findByEventIdAndIdIn(any(), any())).thenReturn(List.of(seat("B1")));
         when(userRepository.getReferenceById(USER_ID)).thenReturn(user());
         when(referenceGenerator.next()).thenReturn("PLS-TEST02");

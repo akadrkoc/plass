@@ -31,6 +31,11 @@ public class MutableClock extends Clock {
         fixedInstant = instant().plus(duration);
     }
 
+    /** Freezes the clock at exactly this instant, e.g. to test an exact boundary such as "now == startsAt". */
+    public void set(Instant instant) {
+        fixedInstant = instant;
+    }
+
     public void reset() {
         fixedInstant = null;
     }

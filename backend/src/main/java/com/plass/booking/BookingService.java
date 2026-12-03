@@ -26,6 +26,11 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * Global lock order: event, then booking, then seat. Event cancel and holds start at the event row;
+ * pay and expiry start at the booking; user cancel is optimistic (@Version), takes no row lock, and never
+ * locks the event.
+ */
 @Service
 public class BookingService {
 
@@ -62,15 +67,18 @@ public class BookingService {
      */
     @Transactional
     public BookingResponse holdSeats(Long userId, HoldSeatsRequest request) {
-        Instant now = Instant.now(clock);
         Set<Long> seatIds = new LinkedHashSet<>(request.seatIds());
         if (seatIds.size() > properties.maxSeatsPerBooking()) {
             throw ApiException.badRequest("TOO_MANY_SEATS",
                     "You can book at most " + properties.maxSeatsPerBooking() + " seats at once");
         }
 
-        Event event = eventRepository.findById(request.eventId())
+        // FOR SHARE: holds do not block each other, but wait for an in-flight event cancel, which then
+        // either sees this booking or makes this hold see CANCELLED. Must be the first DB statement.
+        Event event = eventRepository.findByIdForShare(request.eventId())
                 .orElseThrow(() -> ApiException.notFound("Event", request.eventId()));
+        // Read the clock only after the lock: a hold that waited must use the current time.
+        Instant now = Instant.now(clock);
         if (!event.isOpenForBooking(now)) {
             throw ApiException.conflict("EVENT_CLOSED", "This event is no longer open for booking");
         }

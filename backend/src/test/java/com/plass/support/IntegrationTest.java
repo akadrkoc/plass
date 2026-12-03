@@ -25,8 +25,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Base class for tests that need the full application and a real PostgreSQL database.
  * <p>
- * The database runs in Docker via Testcontainers and is shared by all test classes (one Spring
- * context, one container). Without Docker these tests are skipped instead of failing.
+ * The database runs in Docker via Testcontainers: one container is shared by all test classes. Spring
+ * contexts are cached per configuration, so classes with different mock/spy beans get their own context
+ * (all pointing at the same container). Without Docker these tests are skipped instead of failing.
  */
 @SpringBootTest(properties = {
         "app.seed.enabled=false",
@@ -80,9 +81,9 @@ public abstract class IntegrationTest {
         @Bean
         TestDataFactory testDataFactory(UserRepository userRepository, VenueRepository venueRepository,
                 SeatRepository seatRepository, EventService eventService, TokenService tokenService,
-                PasswordEncoder passwordEncoder) {
+                PasswordEncoder passwordEncoder, MutableClock clock) {
             return new TestDataFactory(userRepository, venueRepository, seatRepository, eventService,
-                    tokenService, passwordEncoder);
+                    tokenService, passwordEncoder, clock);
         }
     }
 }

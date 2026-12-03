@@ -9,6 +9,7 @@ import com.plass.venue.CreateVenueRequest;
 import com.plass.venue.VenueResponse;
 import com.plass.venue.VenueService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -58,7 +59,8 @@ public class AdminController {
     }
 
     @PostMapping("/events/{id}/cancel")
-    @Operation(summary = "Cancel an event and refund all its bookings")
+    @Operation(summary = "Cancel an event and refund all its bookings; only works before the event starts")
+    @ApiResponse(responseCode = "409", description = "Event already cancelled or already started")
     public AdminEventResponse cancelEvent(@PathVariable Long id) {
         return adminService.cancelEvent(id);
     }

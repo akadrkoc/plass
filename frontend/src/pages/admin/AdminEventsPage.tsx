@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { ApiError } from '../../api/client'
 import { api } from '../../api/endpoints'
 import type { AdminEvent } from '../../api/types'
 import { ApiErrorNotice, EmptyState, PageLoader } from '../../components/Feedback'
@@ -55,7 +56,7 @@ export function AdminEventsPage() {
             </thead>
             <tbody className="divide-y divide-line">
               {page.content.map((event) => (
-                <EventLine key={event.id} event={event} onChange={replace} />
+                <EventLine key={event.id} event={event} onChange={replace} onStale={events.reload} />
               ))}
             </tbody>
           </table>
@@ -65,22 +66,39 @@ export function AdminEventsPage() {
   )
 }
 
-function EventLine({ event, onChange }: { event: AdminEvent; onChange: (event: AdminEvent) => void }) {
+function EventLine({
+  event,
+  onChange,
+  onStale,
+}: {
+  event: AdminEvent
+  onChange: (event: AdminEvent) => void
+  onStale: () => void
+}) {
   const { t, f, errorText } = useI18n()
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const now = useNow()
-  const past = new Date(event.startsAt).getTime() < now
+  // `now` is frozen at first render, so also trust the server when it says the event has started.
+  const [serverSaysStarted, setServerSaysStarted] = useState(false)
+  const past = serverSaysStarted || new Date(event.startsAt).getTime() <= now
   const cancelled = event.status === 'CANCELLED'
 
   async function cancel() {
     setBusy(true)
+    setError(null)
     try {
       onChange(await api.admin.cancelEvent(event.id))
       setConfirming(false)
     } catch (e) {
       setError(errorText(e, t.admin.cancelFailed))
+      // The row is out of date (someone else cancelled it, or it has started): refetch so it stops offering Cancel.
+      if (e instanceof ApiError && (e.code === 'EVENT_ALREADY_CANCELLED' || e.code === 'EVENT_ALREADY_STARTED')) {
+        setConfirming(false)
+        if (e.code === 'EVENT_ALREADY_STARTED') setServerSaysStarted(true)
+        onStale()
+      }
     } finally {
       setBusy(false)
     }
@@ -115,17 +133,27 @@ function EventLine({ event, onChange }: { event: AdminEvent; onChange: (event: A
                 <button type="button" className="btn btn-primary px-3 py-1.5 text-xs" onClick={cancel} disabled={busy}>
                   {busy ? t.admin.cancelling : t.admin.cancelEvent}
                 </button>
-                <button type="button" className="text-xs font-semibold hover:underline" onClick={() => setConfirming(false)}>
+                <button type="button" className="text-xs font-semibold hover:underline" onClick={() => {
+                    setConfirming(false)
+                    setError(null)
+                  }}>
                   {t.admin.keep}
                 </button>
               </span>
-              {error && <span className="text-xs text-curtain">{error}</span>}
             </span>
           ) : (
-            <button type="button" className="text-sm font-semibold text-curtain hover:underline" onClick={() => setConfirming(true)}>
+            <button type="button" className="text-sm font-semibold text-curtain hover:underline" onClick={() => {
+                setError(null)
+                setConfirming(true)
+              }}>
               {t.admin.cancelEvent}
             </button>
           ))}
+        {error && (
+          <span role="alert" className="mt-1 block text-xs text-curtain">
+            {error}
+          </span>
+        )}
       </td>
     </tr>
   )

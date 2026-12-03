@@ -14,15 +14,20 @@ import com.plass.common.ApiException;
 import com.plass.event.Event;
 import com.plass.event.SeatStatus;
 import com.plass.payment.PaymentGateway;
+import com.plass.support.DbLocks;
 import com.plass.support.IntegrationTest;
 import com.plass.user.User;
 import org.junit.jupiter.api.Test;
+import org.postgresql.util.PSQLException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -44,6 +49,12 @@ class BookingConcurrencyTest extends IntegrationTest {
 
     @MockitoSpyBean
     private PaymentGateway paymentGateway;
+
+    @MockitoSpyBean
+    private BookingReferenceGenerator referenceGenerator;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void onlyOneOfManySimultaneousRequestsGetsTheSeat() throws Exception {
@@ -133,6 +144,210 @@ class BookingConcurrencyTest extends IntegrationTest {
         }
         // ... and everyone who managed to pay gets their money back.
         assertThat(invocations("refund")).isEqualTo(invocations("charge"));
+    }
+
+    /**
+     * The race behind "a paid ticket for a cancelled event that is never refunded": the organiser's cancel
+     * has scanned the bookings (and is waiting for one payment), and only then does someone hold and pay
+     * a new seat. Once the cancel is running, the event must already be closed for new holds.
+     */
+    @Test
+    void aHoldRequestedWhileTheEventIsBeingCancelledIsRefusedAndNothingStaysPaid() throws Exception {
+        Event event = data.upcomingEvent();
+        User payer = data.user();
+        User latecomer = data.user();
+        BookingResponse slow = bookingService.holdSeats(payer.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        PausedCharge pause = pauseChargeOf(slow.reference());
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            Future<String> paying = pool.submit(() -> tryToPay(payer, slow.id()));
+            assertThat(pause.entered.await(10, TimeUnit.SECONDS)).as("payment reached the gateway").isTrue();
+
+            Future<String> cancelling = pool.submit(() -> tryToCancelEvent(event));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.BOOKINGS); // the cancel waits for the payment in progress
+
+            Future<String> holdingAndPaying = pool.submit(() -> {
+                try {
+                    BookingResponse hold = bookingService.holdSeats(latecomer.getId(),
+                            new HoldSeatsRequest(event.getId(), data.seatIds(event, "A2")));
+                    return tryToPay(latecomer, hold.id());
+                }
+                catch (ApiException ex) {
+                    return ex.getCode();
+                }
+            });
+            // Either the late hold runs to the end (the bug), or it waits behind the cancel (the fix).
+            boolean settled = DbLocks.pollUntil(() -> holdingAndPaying.isDone()
+                    || DbLocks.lockWaiters(jdbc, DbLocks.EVENTS) >= 1);
+            assertThat(settled).as("late hold finished or waits on the event row; lock waiters: %s",
+                    DbLocks.currentWaiters(jdbc)).isTrue();
+            pause.release.countDown();
+
+            assertThat(paying.get(30, TimeUnit.SECONDS)).isEqualTo("PAID");
+            assertThat(cancelling.get(30, TimeUnit.SECONDS)).isEqualTo("OK");
+            assertThat(holdingAndPaying.get(30, TimeUnit.SECONDS)).isEqualTo("EVENT_CLOSED");
+        }
+        finally {
+            pause.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(countBookings(event, "CONFIRMED") + countBookings(event, "PENDING")).isZero();
+        assertThat(invocations("charge")).isEqualTo(1);
+        assertThat(invocations("refund")).isEqualTo(1);
+    }
+
+    @Test
+    void ofTwoSimultaneousEventCancellationsOnlyOneSucceedsAndEveryChargeIsRefundedOnce() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse alreadyPaid = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        bookingService.pay(user.getId(), alreadyPaid.id());
+        User payer = data.user();
+        BookingResponse slow = bookingService.holdSeats(payer.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A2")));
+        PausedCharge pause = pauseChargeOf(slow.reference());
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        String first;
+        String second;
+        try {
+            Future<String> paying = pool.submit(() -> tryToPay(payer, slow.id()));
+            assertThat(pause.entered.await(10, TimeUnit.SECONDS)).as("payment reached the gateway").isTrue();
+            Future<String> firstCancel = pool.submit(() -> tryToCancelEvent(event));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.BOOKINGS);
+            Future<String> secondCancel = pool.submit(() -> tryToCancelEvent(event));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.EVENTS);
+            pause.release.countDown();
+
+            assertThat(paying.get(30, TimeUnit.SECONDS)).isEqualTo("PAID");
+            first = firstCancel.get(30, TimeUnit.SECONDS);
+            second = secondCancel.get(30, TimeUnit.SECONDS);
+        }
+        finally {
+            pause.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(first).isEqualTo("OK");
+        assertThat(second).isEqualTo("EVENT_ALREADY_CANCELLED");
+        assertThat(countBookings(event, "CANCELLED")).isEqualTo(2);
+        assertThat(invocations("charge")).isEqualTo(2);
+        List<String> charged = jdbc.queryForList(
+                "select payment_reference from bookings where event_id = ? and payment_reference is not null",
+                String.class, event.getId());
+        List<Object> refunded = mockingDetails(paymentGateway).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("refund"))
+                .map(invocation -> invocation.getArgument(0))
+                .toList();
+        assertThat(charged).hasSize(2);
+        assertThat(refunded).containsExactlyInAnyOrderElementsOf(charged);
+    }
+
+    /** A cancel arriving while a hold is in flight waits for it, then cancels the new hold as well. */
+    @Test
+    void cancellingAnEventWaitsForAHoldInProgressAndCancelsItToo() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse previous = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            entered.countDown();
+            release.await();
+            return invocation.callRealMethod();
+        }).when(referenceGenerator).next();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        BookingResponse replacement;
+        try {
+            Future<BookingResponse> holding = pool.submit(() -> bookingService.holdSeats(user.getId(),
+                    new HoldSeatsRequest(event.getId(), data.seatIds(event, "A2"))));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).as("hold reached the reference generator").isTrue();
+
+            Future<String> cancelling = pool.submit(() -> tryToCancelEvent(event));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.EVENTS);
+            release.countDown();
+
+            replacement = holding.get(30, TimeUnit.SECONDS);
+            assertThat(cancelling.get(30, TimeUnit.SECONDS)).isEqualTo("OK");
+        }
+        finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(bookingService.findMyBooking(user.getId(), replacement.id()).status())
+                .isEqualTo(BookingStatus.CANCELLED);
+        assertThat(bookingService.findMyBooking(user.getId(), previous.id()).status())
+                .isEqualTo(BookingStatus.CANCELLED);
+        assertThat(jdbc.queryForObject("select count(*) from seats where event_id = ? and status <> 'AVAILABLE'",
+                Integer.class, event.getId())).isZero();
+        assertThat(tryToPay(user, replacement.id())).isEqualTo("BOOKING_NOT_PENDING");
+    }
+
+    /**
+     * Foreign-key checks of booking inserts take FOR KEY SHARE on the event row. The cancel must hold a
+     * real FOR UPDATE (not FOR NO KEY UPDATE), so that even an insert that skips the hold's FOR SHARE waits.
+     */
+    @Test
+    void cancellingAnEventBlocksEvenForeignKeyChecksOnTheEventRow() throws Exception {
+        Event event = data.upcomingEvent();
+        User payer = data.user();
+        BookingResponse slow = bookingService.holdSeats(payer.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        PausedCharge pause = pauseChargeOf(slow.reference());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> paying = pool.submit(() -> tryToPay(payer, slow.id()));
+            assertThat(pause.entered.await(10, TimeUnit.SECONDS)).as("payment reached the gateway").isTrue();
+            Future<String> cancelling = pool.submit(() -> tryToCancelEvent(event));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.BOOKINGS); // the cancel now holds the event lock
+
+            assertThatThrownBy(() -> jdbc.queryForList(
+                    "select 1 from events where id = ? for key share nowait", event.getId()))
+                    .hasRootCauseInstanceOf(PSQLException.class)
+                    .rootCause().extracting(cause -> ((PSQLException) cause).getSQLState()).isEqualTo("55P03");
+
+            pause.release.countDown();
+            assertThat(paying.get(30, TimeUnit.SECONDS)).isEqualTo("PAID");
+            assertThat(cancelling.get(30, TimeUnit.SECONDS)).isEqualTo("OK");
+        }
+        finally {
+            pause.release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    private record PausedCharge(CountDownLatch entered, CountDownLatch release) {
+    }
+
+    /** Makes the gateway block inside charge() for this booking only, so its payment stays in flight. */
+    private PausedCharge pauseChargeOf(String bookingReference) {
+        PausedCharge pause = new PausedCharge(new CountDownLatch(1), new CountDownLatch(1));
+        doAnswer(invocation -> {
+            pause.entered.countDown();
+            pause.release.await();
+            return invocation.callRealMethod();
+        }).when(paymentGateway).charge(eq(bookingReference), any());
+        return pause;
+    }
+
+    private String tryToCancelEvent(Event event) {
+        try {
+            adminService.cancelEvent(event.getId());
+            return "OK";
+        }
+        catch (ApiException ex) {
+            return ex.getCode();
+        }
+    }
+
+    private int countBookings(Event event, String status) {
+        Integer count = jdbc.queryForObject("select count(*) from bookings where event_id = ? and status = ?",
+                Integer.class, event.getId(), status);
+        return count == null ? 0 : count;
     }
 
     private long invocations(String method) {
