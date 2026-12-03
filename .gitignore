@@ -14,3 +14,9 @@
 
 # Private notes (not for the public repo)
 MULAKAT_REHBERI.md
+
+# Claude Code: personal/local files (shared agents in .claude/agents and CLAUDE.md are committed)
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+.claude/agent-memory-local/
