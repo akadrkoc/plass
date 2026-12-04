@@ -60,11 +60,17 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
 1. **A seat is never sold twice.** `Seat` has `@Version`; `holdSeats` flushes inside the method so the
    conflict becomes `409` there. `hibernate.order_updates=true` gives a consistent lock order (no deadlocks).
 2. **A booking is never charged twice.** `pay()` loads the booking with `findByIdForUpdate`
-   (`PESSIMISTIC_WRITE`) and re-checks it is `PENDING` before charging.
+   (`PESSIMISTIC_WRITE`) and re-checks it is `PENDING` before charging. If the transaction rolls back
+   after a successful charge, `RefundChargeOnRollback` (registered as the very next statement after the
+   charge) refunds it on `STATUS_ROLLED_BACK`. Spring also reports a lost commit ack as rolled back, so
+   the hook first re-reads the booking on a fresh connection (`FOR UPDATE`) and skips the refund if the
+   charge was stored, or if the read fails; it never refunds on `STATUS_UNKNOWN`. Skips are logged.
 3. **A charge is never refunded twice, and never refunded for a rolled-back cancel.** Cancels publish
-   `RefundRequested`; `RefundListener` refunds only `AFTER_COMMIT`. User cancel relies on `Booking`'s
-   `@Version` (a concurrent second cancel fails at commit, so only one refund event survives); event
-   cancel takes pessimistic locks (rule 7).
+   `RefundRequested`; `RefundListener` refunds only `AFTER_COMMIT`. User cancel locks the booking
+   (`findByIdForUpdate`, first load), so a second cancel waits and gets `NOT_CANCELLABLE`; event cancel
+   takes pessimistic locks (rule 7). The pay rollback refund only fires when the booking does not hold that
+   charge (rule 2's re-check), so it can't overlap a cancel refund. Never put an `AFTER_ROLLBACK` listener
+   on `RefundRequested`.
 4. **Closed events accept no payments.** `pay()` checks `event.isOpenForBooking(now)` (cancelled or started)
    → `409 EVENT_CLOSED`, before calling the gateway.
 5. **Holds expire after 10 minutes.** `BookingExpiryJob` expires each overdue hold in its own transaction
@@ -76,11 +82,13 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
    and refunds every charge. It is refused once the event has started (`409 EVENT_ALREADY_STARTED`).
    **Any code that inserts a booking must first take `findByIdForShare` on its event** (as `holdSeats`
    does, as its first statement); otherwise a booking created during a cancel can be missed.
-   **Global lock order: event → booking → seat.** `pay` and expiry start at the booking (`FOR UPDATE`);
-   user cancel is optimistic (`@Version`, no row lock). None of them lock the event; never add an event
-   lock after a booking lock.
+   **Global lock order: event → booking → seat.** `pay`, expiry and user cancel start at the booking
+   (`findByIdForUpdate`) and never lock the event; never add an event lock after a booking lock. Every lock
+   wait is bounded by `app.db.lock-timeout` (Postgres `lock_timeout`, set per connection by Hikari,
+   default 10s) and surfaces as `409 TRY_AGAIN` (the expiry job logs it and retries on the next run).
 
-Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`.
+Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
+`LockTimeoutTest`.
 
 ## Build and test commands
 
@@ -235,6 +243,9 @@ unclear. Any skipped integration tests mean "not verified", not "passed".
 - Never claim tests passed unless they were run in this session and the output was read (skips count).
 - Never delete, `@Disabled`, or loosen an existing test or assertion to make a change pass.
 - Never weaken security (permitAll additions, shorter secrets, disabled checks) without explicit approval.
-- Never move a refund or charge inside a transaction that can still roll back.
+- Never refund inside a transaction that can still roll back (cancel refunds run `AFTER_COMMIT`; the pay
+  rollback refund runs after the rollback has completed). The only
+  charge is in `pay()`, after the booking lock and every check; the next statement registers
+  `RefundChargeOnRollback`. Never charge without it, and never put code that can fail in between.
 - Never deploy, touch production resources, or change shared infrastructure without approval.
 - `MULAKAT_REHBERI.md` is gitignored on purpose: never commit it. Never commit `.env*` files.

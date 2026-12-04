@@ -1,5 +1,6 @@
 package com.plass.booking;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -8,6 +9,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+
+import javax.sql.DataSource;
 
 import com.plass.admin.AdminService;
 import com.plass.common.ApiException;
@@ -29,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -55,6 +59,9 @@ class BookingConcurrencyTest extends IntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Test
     void onlyOneOfManySimultaneousRequestsGetsTheSeat() throws Exception {
@@ -106,6 +113,7 @@ class BookingConcurrencyTest extends IntegrationTest {
                 .filteredOn(result -> !result.equals("PAID"))
                 .containsOnly("BOOKING_NOT_PENDING");
         verify(paymentGateway, times(1)).charge(eq(booking.reference()), any());
+        verify(paymentGateway, never()).refund(any(), any());
     }
 
     @Test
@@ -318,6 +326,177 @@ class BookingConcurrencyTest extends IntegrationTest {
             pause.release.countDown();
             pool.shutdownNow();
         }
+    }
+
+    /**
+     * A user cancel must queue behind a payment in flight on the booking row lock (not fail on a version
+     * conflict), then see the PAID booking and cancel and refund it: exactly one refund of the one charge.
+     */
+    @Test
+    void aUserCancelRacingAPaymentWaitsForItAndThenRefundsTheCharge() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse booking = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1", "A2")));
+        PausedCharge pause = pauseChargeOf(booking.reference());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        String payResult;
+        String cancelResult;
+        try {
+            Future<String> paying = pool.submit(() -> tryToPay(user, booking.id()));
+            assertThat(pause.entered.await(10, TimeUnit.SECONDS)).as("payment reached the gateway").isTrue();
+            Future<String> cancelling = pool.submit(() -> tryToCancel(user, booking.id()));
+            DbLocks.awaitLockWaiters(jdbc, 1, "%bookings%");
+            pause.release.countDown();
+
+            payResult = paying.get(10, TimeUnit.SECONDS);
+            cancelResult = cancelling.get(10, TimeUnit.SECONDS);
+        }
+        finally {
+            pause.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(payResult).isEqualTo("PAID");
+        assertThat(cancelResult).isEqualTo("OK");
+        assertThat(countBookings(event, "CANCELLED")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from seats where event_id = ? and status <> 'AVAILABLE'",
+                Integer.class, event.getId())).isZero();
+        assertThat(invocations("charge")).isEqualTo(1);
+        assertThat(refundedTransactionIds()).containsExactlyInAnyOrderElementsOf(chargedReferences(event));
+        assertThat(refundedTransactionIds()).hasSize(1);
+    }
+
+    @Test
+    void ofTwoSimultaneousUserCancelsOnlyOneSucceedsAndTheChargeIsRefundedOnce() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse paid = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1", "A2")));
+        bookingService.pay(user.getId(), paid.id());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        List<String> results;
+        try (DbLocks.HeldLock lock = DbLocks.holdRowLock(dataSource,
+                "select 1 from bookings where id = ? for update", paid.id())) {
+            Future<String> first = pool.submit(() -> tryToCancel(user, paid.id()));
+            Future<String> second = pool.submit(() -> tryToCancel(user, paid.id()));
+            DbLocks.awaitLockWaiters(jdbc, 2, "%bookings%");
+            lock.close();
+
+            results = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+        }
+        finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(results).containsExactlyInAnyOrder("OK", "NOT_CANCELLABLE");
+        assertThat(refundedTransactionIds()).containsExactlyElementsOf(chargedReferences(event));
+        assertThat(refundedTransactionIds()).hasSize(1);
+    }
+
+    @Test
+    void aUserCancelThenAnEventCancelOnTheSameBookingRefundTheChargeOnce() throws Exception {
+        aUserCancelAndAnEventCancelRaceForOneBooking(true);
+    }
+
+    @Test
+    void anEventCancelThenAUserCancelOnTheSameBookingRefundTheChargeOnce() throws Exception {
+        aUserCancelAndAnEventCancelRaceForOneBooking(false);
+    }
+
+    private void aUserCancelAndAnEventCancelRaceForOneBooking(boolean userCancelStartsFirst) throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse paid = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1", "A2")));
+        bookingService.pay(user.getId(), paid.id());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        String eventCancel;
+        String userCancel;
+        try (DbLocks.HeldLock lock = DbLocks.holdRowLock(dataSource,
+                "select 1 from bookings where id = ? for update", paid.id())) {
+            Future<String> userCancelling;
+            Future<String> eventCancelling;
+            if (userCancelStartsFirst) {
+                userCancelling = pool.submit(() -> tryToCancel(user, paid.id()));
+                DbLocks.awaitLockWaiters(jdbc, 1, "%bookings%");
+                eventCancelling = pool.submit(() -> tryToCancelEvent(event));
+            }
+            else {
+                eventCancelling = pool.submit(() -> tryToCancelEvent(event));
+                DbLocks.awaitLockWaiters(jdbc, 1, "%bookings%");
+                userCancelling = pool.submit(() -> tryToCancel(user, paid.id()));
+            }
+            DbLocks.awaitLockWaiters(jdbc, 2, "%bookings%");
+            lock.close();
+
+            eventCancel = eventCancelling.get(10, TimeUnit.SECONDS);
+            userCancel = userCancelling.get(10, TimeUnit.SECONDS);
+        }
+        finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(eventCancel).isEqualTo("OK");
+        assertThat(userCancel).isIn("OK", "NOT_CANCELLABLE");
+        assertThat(countBookings(event, "CANCELLED")).isEqualTo(1);
+        assertThat(refundedTransactionIds()).containsExactlyElementsOf(chargedReferences(event));
+        assertThat(refundedTransactionIds()).hasSize(1);
+    }
+
+    /**
+     * The clock must be read after the booking lock is obtained: a payment that waited for the lock past
+     * the end of the hold must be refused, not charged.
+     */
+    @Test
+    void aPaymentThatWaitedForTheLockUntilAfterTheHoldExpiredIsRefusedAndNotCharged() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse booking = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        ExecutorService pool = Executors.newFixedThreadPool(1);
+        String result;
+        try (DbLocks.HeldLock lock = DbLocks.holdRowLock(dataSource,
+                "select 1 from bookings where id = ? for update", booking.id())) {
+            Future<String> paying = pool.submit(() -> tryToPay(user, booking.id()));
+            DbLocks.awaitLockWaiters(jdbc, 1, "%from bookings%");
+            clock.set(booking.expiresAt().plus(Duration.ofSeconds(1)));
+            lock.close();
+
+            result = paying.get(10, TimeUnit.SECONDS);
+        }
+        finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(result).isEqualTo("HOLD_EXPIRED");
+        verify(paymentGateway, never()).charge(any(), any());
+    }
+
+    private String tryToCancel(User user, Long bookingId) {
+        try {
+            bookingService.cancel(user.getId(), bookingId);
+            return "OK";
+        }
+        catch (ApiException ex) {
+            return ex.getCode();
+        }
+        catch (RuntimeException ex) {
+            return ex.getClass().getSimpleName();
+        }
+    }
+
+    private List<Object> refundedTransactionIds() {
+        return mockingDetails(paymentGateway).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("refund"))
+                .map(invocation -> invocation.getArgument(0))
+                .toList();
+    }
+
+    private List<String> chargedReferences(Event event) {
+        return jdbc.queryForList(
+                "select payment_reference from bookings where event_id = ? and payment_reference is not null",
+                String.class, event.getId());
     }
 
     private record PausedCharge(CountDownLatch entered, CountDownLatch release) {

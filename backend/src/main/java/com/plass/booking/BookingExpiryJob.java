@@ -10,7 +10,8 @@ import org.springframework.stereotype.Component;
  * <p>
  * Each booking is expired in its own transaction: if one of them fails (for example because the user
  * cancelled it at the same moment), only that booking is skipped and retried on the next run, instead
- * of rolling back the whole batch.
+ * of rolling back the whole batch. A hold that is locked by a payment or cancel times out
+ * (app.db.lock-timeout) and is retried on the next run; the RuntimeException catch below covers that.
  * (With several app instances you would add a distributed lock such as ShedLock.)
  */
 @Component

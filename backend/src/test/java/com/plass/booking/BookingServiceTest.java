@@ -8,6 +8,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import javax.sql.DataSource;
+
 import com.plass.common.ApiException;
 import com.plass.event.Event;
 import com.plass.event.EventCategory;
@@ -21,6 +23,7 @@ import com.plass.user.Role;
 import com.plass.user.User;
 import com.plass.user.UserRepository;
 import com.plass.venue.Venue;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,12 +32,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -60,6 +65,8 @@ class BookingServiceTest {
     private BookingReferenceGenerator referenceGenerator;
     @Mock
     private ApplicationEventPublisher events;
+    @Mock
+    private DataSource dataSource;
 
     private BookingService service;
     private Venue venue;
@@ -68,13 +75,22 @@ class BookingServiceTest {
 
     @BeforeEach
     void setUp() {
+        // pay() must run inside a transaction; a unit test has none, so it only sets up the synchronization.
+        TransactionSynchronizationManager.initSynchronization();
         BookingProperties properties = new BookingProperties(Duration.ofMinutes(10), 6, Duration.ofHours(24));
         service = new BookingService(bookingRepository, eventRepository, seatRepository, userRepository,
-                paymentGateway, referenceGenerator, properties, events, Clock.fixed(NOW, ZoneOffset.UTC));
+                paymentGateway, referenceGenerator, properties, events, Clock.fixed(NOW, ZoneOffset.UTC), dataSource);
 
         venue = new Venue("Hall", "Oslo", "Street 1", 3, 4, NOW);
         event = eventStartingAt(NOW.plus(Duration.ofDays(5)));
         seats = SeatLayout.generate(event, venue);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -176,6 +192,45 @@ class BookingServiceTest {
 
         assertThat(response.status()).isEqualTo(BookingStatus.CONFIRMED);
         assertThat(response.cancellable()).isTrue();
+    }
+
+    @Test
+    void aSuccessfulPaymentRegistersExactlyOneRefundOnRollbackHook() {
+        Booking booking = Booking.hold("PLS-TEST08", user(), event, List.of(seat("A4")), NOW.minusSeconds(30),
+                Duration.ofMinutes(10));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+        when(paymentGateway.charge(anyString(), any())).thenReturn(PaymentResult.success("SIM-1"));
+
+        service.pay(USER_ID, 1L);
+
+        assertThat(TransactionSynchronizationManager.getSynchronizations())
+                .singleElement().isInstanceOf(RefundChargeOnRollback.class);
+    }
+
+    @Test
+    void aDeclinedPaymentRegistersNoRefundHook() {
+        Booking booking = Booking.hold("PLS-TEST09", user(), event, List.of(seat("A4")), NOW.minusSeconds(30),
+                Duration.ofMinutes(10));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+        when(paymentGateway.charge(anyString(), any())).thenReturn(PaymentResult.failure("declined"));
+
+        assertThatThrownBy(() -> service.pay(USER_ID, 1L))
+                .isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.getCode()).isEqualTo("PAYMENT_FAILED"));
+
+        assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+    }
+
+    @Test
+    void payingWithoutATransactionFailsBeforeChargingAnything() {
+        TransactionSynchronizationManager.clearSynchronization();
+        Booking booking = Booking.hold("PLS-TEST10", user(), event, List.of(seat("A4")), NOW.minusSeconds(30),
+                Duration.ofMinutes(10));
+        // lenient so the transaction guard can move before the lock without breaking this test
+        lenient().when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(booking));
+
+        assertThatThrownBy(() -> service.pay(USER_ID, 1L)).isInstanceOf(IllegalStateException.class);
+
+        verifyNoInteractions(paymentGateway);
     }
 
     @Test

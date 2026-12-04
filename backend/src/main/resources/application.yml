@@ -5,6 +5,14 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/plass}
     username: ${DB_USERNAME:plass}
     password: ${DB_PASSWORD}
+    hikari:
+      # Postgres interval syntax. A row lock wait longer than this fails with
+      # CannotAcquireLockException -> 409 TRY_AGAIN instead of hanging a request thread.
+      # The unit is required (10s, 500ms); a bare number means milliseconds.
+      # Flyway shares this pool, so migrations get the same lock_timeout: intended, DDL fails fast instead of
+      # queueing requests. If one needs longer, use spring.flyway.init-sqls, not a higher app value.
+      # A session-level SET does not survive PgBouncer transaction pooling.
+      connection-init-sql: "SET lock_timeout = '${app.db.lock-timeout}'"
   jpa:
     open-in-view: false
     hibernate:
@@ -22,6 +30,8 @@ spring:
       enabled: true               # RFC 9457 error bodies for framework errors too
 
 app:
+  db:
+    lock-timeout: ${DB_LOCK_TIMEOUT:10s}
   jwt:
     # Required: the empty default only lets the startup check report a clear error.
     # JWT_SECRET must be set, at least 32 bytes, and must not be a copied example value

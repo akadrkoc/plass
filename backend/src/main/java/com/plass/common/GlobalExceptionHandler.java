@@ -6,12 +6,13 @@ import java.util.Map;
 import com.plass.booking.SeatsUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -39,13 +40,24 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     /** Last line of defence when two transactions update the same row at the same time. */
-    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
-    ResponseEntity<ProblemDetail> handleOptimisticLock(ObjectOptimisticLockingFailureException ex) {
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    ResponseEntity<ProblemDetail> handleOptimisticLock(OptimisticLockingFailureException ex) {
         log.info("Optimistic lock conflict: {}", ex.getMessage());
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
                 "This record was changed by another request. Please refresh and try again.");
         problem.setTitle(HttpStatus.CONFLICT.getReasonPhrase());
         problem.setProperty("code", "CONCURRENT_UPDATE");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
+    }
+
+    /** A row lock was not granted within app.db.lock-timeout, or we lost a deadlock: safe to retry. */
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    ResponseEntity<ProblemDetail> handlePessimisticLock(PessimisticLockingFailureException ex) {
+        log.warn("Pessimistic lock failure: {}", ex.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
+                "This is being updated by another request right now. Please try again in a moment.");
+        problem.setTitle(HttpStatus.CONFLICT.getReasonPhrase());
+        problem.setProperty("code", "TRY_AGAIN");
         return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
     }
 
