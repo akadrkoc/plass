@@ -8,7 +8,6 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
-import javax.sql.DataSource;
 
 import com.plass.common.ApiException;
 import com.plass.event.Event;
@@ -19,6 +18,8 @@ import com.plass.event.SeatLayout;
 import com.plass.event.SeatRepository;
 import com.plass.payment.PaymentGateway;
 import com.plass.payment.PaymentResult;
+import com.plass.payment.RefundOutbox;
+import com.plass.payment.RefundProcessor;
 import com.plass.user.Role;
 import com.plass.user.User;
 import com.plass.user.UserRepository;
@@ -66,7 +67,9 @@ class BookingServiceTest {
     @Mock
     private ApplicationEventPublisher events;
     @Mock
-    private DataSource dataSource;
+    private RefundOutbox refundOutbox;
+    @Mock
+    private RefundProcessor refundProcessor;
 
     private BookingService service;
     private Venue venue;
@@ -79,7 +82,8 @@ class BookingServiceTest {
         TransactionSynchronizationManager.initSynchronization();
         BookingProperties properties = new BookingProperties(Duration.ofMinutes(10), 6, Duration.ofHours(24));
         service = new BookingService(bookingRepository, eventRepository, seatRepository, userRepository,
-                paymentGateway, referenceGenerator, properties, events, Clock.fixed(NOW, ZoneOffset.UTC), dataSource);
+                paymentGateway, referenceGenerator, properties, events, Clock.fixed(NOW, ZoneOffset.UTC), refundOutbox,
+                refundProcessor);
 
         venue = new Venue("Hall", "Oslo", "Street 1", 3, 4, NOW);
         event = eventStartingAt(NOW.plus(Duration.ofDays(5)));

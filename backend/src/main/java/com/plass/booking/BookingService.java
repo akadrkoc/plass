@@ -10,8 +10,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-import javax.sql.DataSource;
-
 import com.plass.common.ApiException;
 import com.plass.event.Event;
 import com.plass.event.EventRepository;
@@ -19,7 +17,10 @@ import com.plass.event.Seat;
 import com.plass.event.SeatRepository;
 import com.plass.payment.PaymentGateway;
 import com.plass.payment.PaymentResult;
+import com.plass.payment.RefundOutbox;
+import com.plass.payment.RefundProcessor;
 import com.plass.payment.RefundRequested;
+import com.plass.payment.RefundSource;
 import com.plass.user.User;
 import com.plass.user.UserRepository;
 import org.springframework.context.ApplicationEventPublisher;
@@ -35,6 +36,9 @@ import org.springframework.util.Assert;
  * Global lock order: event, then booking, then seat. Event cancel and holds start at the event row;
  * pay, expiry and user cancel start at the booking (FOR UPDATE) and never lock the event. Lock waits are
  * bounded by app.db.lock-timeout and surface as 409 TRY_AGAIN.
+ * <p>
+ * Never run a cancel in REQUIRES_NEW under a transaction that holds the same booking's lock: the refund
+ * listener, which runs after the cancel commits, would wait on its own thread's lock until its timeout.
  */
 @Service
 public class BookingService {
@@ -48,12 +52,14 @@ public class BookingService {
     private final BookingProperties properties;
     private final ApplicationEventPublisher events;
     private final Clock clock;
-    private final DataSource dataSource;
+    private final RefundOutbox refundOutbox;
+    private final RefundProcessor refundProcessor;
 
     public BookingService(BookingRepository bookingRepository, EventRepository eventRepository,
             SeatRepository seatRepository, UserRepository userRepository, PaymentGateway paymentGateway,
             BookingReferenceGenerator referenceGenerator, BookingProperties properties,
-            ApplicationEventPublisher events, Clock clock, DataSource dataSource) {
+            ApplicationEventPublisher events, Clock clock, RefundOutbox refundOutbox,
+            RefundProcessor refundProcessor) {
         this.bookingRepository = bookingRepository;
         this.eventRepository = eventRepository;
         this.seatRepository = seatRepository;
@@ -63,7 +69,8 @@ public class BookingService {
         this.properties = properties;
         this.events = events;
         this.clock = clock;
-        this.dataSource = dataSource;
+        this.refundOutbox = refundOutbox;
+        this.refundProcessor = refundProcessor;
     }
 
     /**
@@ -153,9 +160,10 @@ public class BookingService {
         }
         // Must be the very next statement after a successful charge: nothing that can fail may sit between
         // the charge and this registration, or a failure there would leave the card charged with no refund.
-        // If the transaction rolls back from here on (confirm, flush, commit), the charge is refunded.
+        // If the transaction rolls back from here on (confirm, flush, commit), the hook records the charge in the
+        // refund outbox and it is refunded unless the booking turns out to be confirmed.
         TransactionSynchronizationManager.registerSynchronization(
-                new RefundChargeOnRollback(paymentGateway, dataSource, bookingId, reference,
+                new RefundChargeOnRollback(refundOutbox, refundProcessor, bookingId, reference,
                         payment.transactionId(), amount));
         booking.confirm(payment.transactionId(), now);
         return BookingResponse.from(booking, isCancellable(booking, now));
@@ -175,7 +183,7 @@ public class BookingService {
                             + " hours before the event"
                     : "This booking can no longer be cancelled");
         }
-        cancelAndRefund(booking, now);
+        cancelAndRefund(booking, now, RefundSource.USER_CANCEL);
         return BookingResponse.from(booking, false);
     }
 
@@ -222,21 +230,23 @@ public class BookingService {
         Instant now = Instant.now(clock);
         // Locked, so a payment that is in progress finishes first; its booking is then cancelled and refunded.
         List<Booking> active = bookingRepository.findActiveByEventIdForUpdate(eventId);
-        active.forEach(booking -> cancelAndRefund(booking, now));
+        active.forEach(booking -> cancelAndRefund(booking, now, RefundSource.EVENT_CANCEL));
         return active.size();
     }
 
     /**
-     * Cancels the booking and, if it was paid, asks for a refund. The refund itself is sent by
-     * {@link com.plass.payment.RefundListener} only after this transaction commits, so a cancellation
-     * that is rolled back never gives money back.
+     * Cancels the booking and, if it was paid, writes a refund_requests row in this same transaction (the
+     * booking is already locked; the row comes next, seats at flush). The refund call itself is made by
+     * {@link com.plass.payment.RefundListener} only after this transaction commits, so a cancellation that
+     * is rolled back never gives money back, and one that commits always leaves a durable row to retry.
      */
-    private void cancelAndRefund(Booking booking, Instant now) {
+    private void cancelAndRefund(Booking booking, Instant now, RefundSource source) {
         boolean wasPaid = booking.getStatus() == BookingStatus.CONFIRMED;
         booking.cancel(now);
         if (wasPaid) {
-            events.publishEvent(new RefundRequested(booking.getReference(), booking.getPaymentReference(),
-                    booking.getTotalAmount()));
+            long refundRequestId = refundOutbox.request(booking.getId(), booking.getPaymentReference(),
+                    booking.getTotalAmount(), source);
+            events.publishEvent(new RefundRequested(refundRequestId));
         }
     }
 

@@ -32,6 +32,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @SpringBootTest(properties = {
         "app.seed.enabled=false",
         "app.booking.expiry-check-interval-ms=3600000",
+        // Same for the refund retry job: tests call retryDueRefunds() themselves, with the MutableClock.
+        "app.refund.retry-interval-ms=3600000",
         // Generous so that tests which pause a payment on purpose are safe on slow CI; LockTimeoutTest
         // overrides it with a tiny value to prove that a blocked request gives up and answers 409.
         "app.db.lock-timeout=30s"

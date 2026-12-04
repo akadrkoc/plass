@@ -1,10 +1,8 @@
 package com.plass.payment;
 
-import java.math.BigDecimal;
-
 /**
- * Published when a paid booking is cancelled. {@link RefundListener} sends the refund to the payment
- * provider only after the cancellation has been committed.
+ * Published when a refund_requests row was written by a cancellation. {@link RefundListener} tries the
+ * refund right after that transaction commits; the row itself is what guarantees the refund happens.
  */
-public record RefundRequested(String bookingReference, String transactionId, BigDecimal amount) {
+public record RefundRequested(long refundRequestId) {
 }

@@ -1,6 +1,10 @@
 spring:
   application:
     name: plass
+  task:
+    scheduling:
+      pool:
+        size: 2                   # a slow refund call must not delay the expiry job
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/plass}
     username: ${DB_USERNAME:plass}
@@ -44,6 +48,16 @@ app:
     max-seats-per-booking: 6
     cancellation-cutoff: 24h      # confirmed tickets can be cancelled until 24h before the event
     expiry-check-interval-ms: 30000
+  refund:
+    # claim-lease must be far above the gateway's refund timeout, or two workers could refund the same row
+    retry-interval-ms: 60000
+    batch-size: 100
+    max-attempts: 10
+    initial-backoff: 1m
+    max-backoff: 1h
+    claim-lease: 5m
+    # must be > 0 and <= app.db.lock-timeout (clamped); the post-cancel refund waits at most this long for the booking lock
+    first-attempt-lock-timeout: 2s
   seed:
     enabled: ${SEED_DEMO_DATA:false}
 

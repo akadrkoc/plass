@@ -1,7 +1,5 @@
 package com.plass.payment;
 
-import java.math.BigDecimal;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -15,25 +13,24 @@ import static org.mockito.Mockito.verify;
 @ExtendWith(MockitoExtension.class)
 class RefundListenerTest {
 
-    private static final RefundRequested REQUEST =
-            new RefundRequested("PLS-TEST01", "SIM-123", new BigDecimal("600.00"));
+    private static final RefundRequested REQUEST = new RefundRequested(42L);
 
     @Mock
-    private PaymentGateway paymentGateway;
+    private RefundProcessor processor;
 
     @InjectMocks
     private RefundListener listener;
 
     @Test
-    void sendsTheRefundToThePaymentProvider() {
+    void handsTheRefundRequestToTheProcessorAfterCommit() {
         listener.refund(REQUEST);
 
-        verify(paymentGateway).refund("SIM-123", new BigDecimal("600.00"));
+        verify(processor).processAfterCommit(42L);
     }
 
     @Test
-    void aFailedRefundDoesNotFailTheAlreadySavedCancellation() {
-        doThrow(new IllegalStateException("provider down")).when(paymentGateway).refund("SIM-123", REQUEST.amount());
+    void aFailingFirstAttemptDoesNotFailTheAlreadySavedCancellation() {
+        doThrow(new IllegalStateException("provider down")).when(processor).processAfterCommit(42L);
 
         assertThatCode(() -> listener.refund(REQUEST)).doesNotThrowAnyException();
     }

@@ -26,7 +26,7 @@ Backend packages (`backend/src/main/java/com/plass/`), one package per feature:
 | `config` | `SecurityConfig` (stateless, OAuth2 resource server, `roles` claim → `ROLE_*`), `JwtProperties`, `AppConfig` (Clock etc.) |
 | `booking` | `Booking` (`@Version`), `BookingService` (hold → pay → cancel), `BookingExpiryJob`, `BookingRepository` |
 | `event` | `Event`, `Seat` (`@Version`), `SeatLayout` (tiers from venue plan), search specs |
-| `payment` | `PaymentGateway` (simulated), `RefundRequested` + `RefundListener` (`AFTER_COMMIT`) |
+| `payment` | `PaymentGateway` (simulated), refund outbox: `RefundOutbox`, `RefundClaims`, `RefundProcessor`, `RefundRetryJob`, `RefundListener` (`AFTER_COMMIT`) |
 | `admin` | dashboard, organiser event management, cancel event |
 | `venue`, `user` | venues with rows × seats, users with roles |
 | `seed` | `DemoDataSeeder` (`app.seed.enabled` / `SEED_DEMO_DATA`) |
@@ -62,15 +62,23 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
 2. **A booking is never charged twice.** `pay()` loads the booking with `findByIdForUpdate`
    (`PESSIMISTIC_WRITE`) and re-checks it is `PENDING` before charging. If the transaction rolls back
    after a successful charge, `RefundChargeOnRollback` (registered as the very next statement after the
-   charge) refunds it on `STATUS_ROLLED_BACK`. Spring also reports a lost commit ack as rolled back, so
-   the hook first re-reads the booking on a fresh connection (`FOR UPDATE`) and skips the refund if the
-   charge was stored, or if the read fails; it never refunds on `STATUS_UNKNOWN`. Skips are logged.
-3. **A charge is never refunded twice, and never refunded for a rolled-back cancel.** Cancels publish
-   `RefundRequested`; `RefundListener` refunds only `AFTER_COMMIT`. User cancel locks the booking
-   (`findByIdForUpdate`, first load), so a second cancel waits and gets `NOT_CANCELLABLE`; event cancel
-   takes pessimistic locks (rule 7). The pay rollback refund only fires when the booking does not hold that
-   charge (rule 2's re-check), so it can't overlap a cancel refund. Never put an `AFTER_ROLLBACK` listener
-   on `RefundRequested`.
+   charge) records the charge in the refund outbox (`PAY_NOT_COMMITTED`) on `STATUS_ROLLED_BACK` and
+   `STATUS_UNKNOWN`. It never refunds directly: the outbox refunds only if the charge was not stored
+   (Spring also reports a lost commit ack as rolled back; that row ends `KEPT`).
+3. **A charge is never refunded twice, never refunded while it is kept, and never refunded for a
+   rolled-back cancel.** Every refund goes through the `refund_requests` outbox: one row per charge
+   (`UNIQUE (transaction_id)`; a booking can have several, e.g. a rolled-back charge and the one that later
+   succeeded). Cancels write the row in the cancel transaction (upsert, never a duplicate-key error), so a
+   rolled-back cancel leaves none. `RefundClaims.claim` decides in its own committed transaction (booking
+   locked; refund only if the booking does not hold the charge as `CONFIRMED`; sets a lease),
+   `RefundProcessor` calls `gateway.refund` outside any transaction, then marks the row `DONE`.
+   `RefundListener` tries at once `AFTER_COMMIT` (waiting for the booking lock, bounded by
+   `app.refund.first-attempt-lock-timeout`); `RefundRetryJob` and the pay hook skip a locked booking. The
+   job retries with backoff until `DONE` or `FAILED`. Writes from `afterCompletion`/`AFTER_COMMIT` must be
+   `REQUIRES_NEW`; never run a cancel in `REQUIRES_NEW` under a transaction holding that booking's lock.
+   `PaymentGateway.refund` must be idempotent per transaction id (covers a crash between the refund and
+   the `DONE` mark). User cancel locks the booking (`findByIdForUpdate`), so a second cancel
+   gets `NOT_CANCELLABLE`. Never put an `AFTER_ROLLBACK` listener on `RefundRequested`.
 4. **Closed events accept no payments.** `pay()` checks `event.isOpenForBooking(now)` (cancelled or started)
    → `409 EVENT_CLOSED`, before calling the gateway.
 5. **Holds expire after 10 minutes.** `BookingExpiryJob` expires each overdue hold in its own transaction
@@ -82,13 +90,15 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
    and refunds every charge. It is refused once the event has started (`409 EVENT_ALREADY_STARTED`).
    **Any code that inserts a booking must first take `findByIdForShare` on its event** (as `holdSeats`
    does, as its first statement); otherwise a booking created during a cancel can be missed.
-   **Global lock order: event → booking → seat.** `pay`, expiry and user cancel start at the booking
+   **Global lock order: event → booking → refund_request / seat.** A `refund_requests` row is only locked
+   by a transaction that already holds its booking's lock, or by a single statement holding no other lock.
+   `pay`, expiry and user cancel start at the booking
    (`findByIdForUpdate`) and never lock the event; never add an event lock after a booking lock. Every lock
    wait is bounded by `app.db.lock-timeout` (Postgres `lock_timeout`, set per connection by Hikari,
    default 10s) and surfaces as `409 TRY_AGAIN` (the expiry job logs it and retries on the next run).
 
 Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
-`LockTimeoutTest`.
+`LockTimeoutTest`, `RefundOutboxTest`, `RefundOutboxLockTimeoutTest`.
 
 ## Build and test commands
 
@@ -243,8 +253,8 @@ unclear. Any skipped integration tests mean "not verified", not "passed".
 - Never claim tests passed unless they were run in this session and the output was read (skips count).
 - Never delete, `@Disabled`, or loosen an existing test or assertion to make a change pass.
 - Never weaken security (permitAll additions, shorter secrets, disabled checks) without explicit approval.
-- Never refund inside a transaction that can still roll back (cancel refunds run `AFTER_COMMIT`; the pay
-  rollback refund runs after the rollback has completed). The only
+- Refunds only go through the refund outbox (`RefundProcessor` is the only caller of `gateway.refund`),
+  never inside a transaction that can still roll back. The only
   charge is in `pay()`, after the booking lock and every check; the next statement registers
   `RefundChargeOnRollback`. Never charge without it, and never put code that can fail in between.
 - Never deploy, touch production resources, or change shared infrastructure without approval.

@@ -78,9 +78,12 @@ class PaymentCommitAckLostTest extends IntegrationTest {
         assertThat(jdbc.queryForObject("select payment_reference from bookings where id = ?", String.class,
                 held.id())).isEqualTo(transactionId.get());
         verify(paymentGateway, never()).refund(any(), any());
-        // Proves the hook saw ROLLED_BACK and chose not to refund (UNKNOWN would log something else).
+        // Proves the outbox checked the booking and kept the charge.
         assertThat(output.getAll()).contains("pay() reported failure but booking")
                 .contains(held.reference()).contains(transactionId.get());
+        // The outbox records that the charge was checked and kept: no refund is owed.
+        assertThat(jdbc.queryForList("select status from refund_requests where transaction_id = ?", String.class,
+                transactionId.get())).containsExactly("KEPT");
 
         // The customer cancels later: this is the one and only refund of that charge.
         Mockito.doCallRealMethod().when(paymentGateway).charge(eq(held.reference()), any());
@@ -88,6 +91,9 @@ class PaymentCommitAckLostTest extends IntegrationTest {
 
         verify(paymentGateway, times(1)).refund(eq(transactionId.get()), eq(held.totalAmount()));
         verify(paymentGateway, times(1)).refund(any(), any());
+        // The cancel reuses that single row for the real refund.
+        assertThat(jdbc.queryForList("select source || '/' || status from refund_requests where transaction_id = ?",
+                String.class, transactionId.get())).containsExactly("USER_CANCEL/DONE");
         assertThat(jdbc.queryForObject("select status from bookings where id = ?", String.class, held.id()))
                 .isEqualTo("CANCELLED");
     }

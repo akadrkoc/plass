@@ -1,15 +1,10 @@
 package com.plass.booking;
 
 import java.math.BigDecimal;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.util.Optional;
 
-import javax.sql.DataSource;
-
-import com.plass.payment.PaymentGateway;
-import org.junit.jupiter.api.BeforeEach;
+import com.plass.payment.RefundOutbox;
+import com.plass.payment.RefundProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -17,134 +12,81 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.TransactionSynchronization;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-/** The hook that returns money charged by a payment whose transaction did not commit (no Docker needed). */
+/** The hook that hands a possibly orphaned charge to the refund outbox (no Docker needed). */
 @ExtendWith(MockitoExtension.class)
 class RefundChargeOnRollbackTest {
 
     private static final BigDecimal AMOUNT = new BigDecimal("300.00");
     private static final long BOOKING_ID = 5L;
+    private static final long REQUEST_ID = 77L;
 
     @Mock
-    private PaymentGateway gateway;
+    private RefundOutbox outbox;
     @Mock
-    private DataSource dataSource;
-    @Mock
-    private Connection connection;
-    @Mock
-    private PreparedStatement statement;
-    @Mock
-    private ResultSet resultSet;
-
-    @BeforeEach
-    void wireDatabase() throws SQLException {
-        lenient().when(dataSource.getConnection()).thenReturn(connection);
-        lenient().when(connection.prepareStatement(anyString())).thenReturn(statement);
-        lenient().when(statement.executeQuery()).thenReturn(resultSet);
-    }
+    private RefundProcessor processor;
 
     private RefundChargeOnRollback hook() {
-        return new RefundChargeOnRollback(gateway, dataSource, BOOKING_ID, "PLS-1", "SIM-1", AMOUNT);
-    }
-
-    private void databaseHasPaymentReference(String reference) throws SQLException {
-        when(resultSet.next()).thenReturn(true);
-        when(resultSet.getString(1)).thenReturn(reference);
+        return new RefundChargeOnRollback(outbox, processor, BOOKING_ID, "PLS-1", "SIM-1", AMOUNT);
     }
 
     @Test
-    void refundsTheChargeOnceWhenRolledBackAndTheBookingHasNoPaymentReference() throws SQLException {
-        databaseHasPaymentReference(null);
+    void recordsAndProcessesTheChargeWhenTheTransactionRolledBack() {
+        when(outbox.recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT)).thenReturn(Optional.of(REQUEST_ID));
 
         hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
 
-        verify(gateway).refund("SIM-1", AMOUNT);
-        verify(statement).setLong(1, BOOKING_ID);
-        verify(connection).close();
+        verify(outbox).recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT);
+        verify(processor).process(REQUEST_ID);
     }
 
     @Test
-    void doesNotRefundWhenRolledBackButTheDatabaseKeptThisCharge() throws SQLException {
-        databaseHasPaymentReference("SIM-1");
+    void recordsAndProcessesTheChargeWhenTheOutcomeIsUnknownAndNeverRefundsDirectly() {
+        when(outbox.recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT)).thenReturn(Optional.of(REQUEST_ID));
 
-        hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
-
-        verify(gateway, never()).refund(any(), any());
-        verify(statement).setLong(1, BOOKING_ID);
-        verify(connection).close();
-    }
-
-    @Test
-    void refundsWhenRolledBackAndTheBookingKeptADifferentPaymentReference() throws SQLException {
-        databaseHasPaymentReference("SIM-OTHER");
-
-        hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
-
-        verify(gateway).refund("SIM-1", AMOUNT);
-        verify(connection).close();
-    }
-
-    @Test
-    void refundsWhenRolledBackAndTheBookingRowDoesNotExist() throws SQLException {
-        when(resultSet.next()).thenReturn(false);
-
-        hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
-
-        verify(gateway).refund("SIM-1", AMOUNT);
-        verify(connection).close();
-    }
-
-    @Test
-    void doesNotRefundWhenNoConnectionCanBeOpenedToVerify() throws SQLException {
-        when(dataSource.getConnection()).thenThrow(new SQLException("pool exhausted"));
-
-        assertThatCode(() -> hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK))
-                .doesNotThrowAnyException();
-
-        verify(gateway, never()).refund(any(), any());
-    }
-
-    @Test
-    void doesNotRefundWhenTheVerificationQueryFails() throws SQLException {
-        when(statement.executeQuery()).thenThrow(new SQLException("lock timeout"));
-
-        assertThatCode(() -> hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK))
-                .doesNotThrowAnyException();
-
-        verify(gateway, never()).refund(any(), any());
-        verify(connection).close();
-    }
-
-    @Test
-    void doesNotRefundWhenTheTransactionCommittedAndReadsNothing() {
-        hook().afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
-
-        verifyNoInteractions(gateway, dataSource);
-    }
-
-    @Test
-    void doesNotRefundWhenTheOutcomeIsUnknownAndReadsNothing() {
         hook().afterCompletion(TransactionSynchronization.STATUS_UNKNOWN);
 
-        verifyNoInteractions(gateway, dataSource);
+        // Only the processor decides (it re-checks the booking under a lock); the hook has no gateway at all.
+        verify(outbox).recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT);
+        verify(processor).process(REQUEST_ID);
     }
 
     @Test
-    void aFailingRefundDoesNotPropagate() throws SQLException {
-        databaseHasPaymentReference(null);
-        doThrow(new IllegalStateException("provider down")).when(gateway).refund("SIM-1", AMOUNT);
+    void doesNothingWhenTheTransactionCommitted() {
+        hook().afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+
+        verifyNoInteractions(outbox, processor);
+    }
+
+    @Test
+    void doesNotProcessWhenTheChargeCouldNotBeRecorded() {
+        when(outbox.recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT)).thenReturn(Optional.empty());
+
+        hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verifyNoInteractions(processor);
+    }
+
+    @Test
+    void aFailingProcessorDoesNotPropagate() {
+        when(outbox.recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT)).thenReturn(Optional.of(REQUEST_ID));
+        doThrow(new IllegalStateException("provider down")).when(processor).process(REQUEST_ID);
 
         assertThatCode(() -> hook().afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK))
                 .doesNotThrowAnyException();
+    }
 
-        verify(gateway).refund("SIM-1", AMOUNT);
+    @Test
+    void aFailingOutboxDoesNotPropagate() {
+        when(outbox.recordUnconfirmedCharge(BOOKING_ID, "SIM-1", AMOUNT))
+                .thenThrow(new IllegalStateException("db down"));
+
+        assertThatCode(() -> hook().afterCompletion(TransactionSynchronization.STATUS_UNKNOWN))
+                .doesNotThrowAnyException();
+        verifyNoInteractions(processor);
     }
 }
