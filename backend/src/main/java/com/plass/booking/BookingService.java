@@ -1,5 +1,6 @@
 package com.plass.booking;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -8,6 +9,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+
+import javax.sql.DataSource;
 
 import com.plass.common.ApiException;
 import com.plass.event.Event;
@@ -25,11 +28,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.Assert;
 
 /**
  * Global lock order: event, then booking, then seat. Event cancel and holds start at the event row;
- * pay and expiry start at the booking; user cancel is optimistic (@Version), takes no row lock, and never
- * locks the event.
+ * pay, expiry and user cancel start at the booking (FOR UPDATE) and never lock the event. Lock waits are
+ * bounded by app.db.lock-timeout and surface as 409 TRY_AGAIN.
  */
 @Service
 public class BookingService {
@@ -43,11 +48,12 @@ public class BookingService {
     private final BookingProperties properties;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    private final DataSource dataSource;
 
     public BookingService(BookingRepository bookingRepository, EventRepository eventRepository,
             SeatRepository seatRepository, UserRepository userRepository, PaymentGateway paymentGateway,
             BookingReferenceGenerator referenceGenerator, BookingProperties properties,
-            ApplicationEventPublisher events, Clock clock) {
+            ApplicationEventPublisher events, Clock clock, DataSource dataSource) {
         this.bookingRepository = bookingRepository;
         this.eventRepository = eventRepository;
         this.seatRepository = seatRepository;
@@ -57,6 +63,7 @@ public class BookingService {
         this.properties = properties;
         this.events = events;
         this.clock = clock;
+        this.dataSource = dataSource;
     }
 
     /**
@@ -117,10 +124,11 @@ public class BookingService {
      */
     @Transactional
     public BookingResponse pay(Long userId, Long bookingId) {
-        Instant now = Instant.now(clock);
         Booking booking = bookingRepository.findByIdForUpdate(bookingId)
                 .filter(found -> found.isOwnedBy(userId))
                 .orElseThrow(() -> ApiException.notFound("Booking", bookingId));
+        // Read the clock only after the lock: a request that waited must use the current time.
+        Instant now = Instant.now(clock);
         if (booking.getStatus() != BookingStatus.PENDING) {
             throw ApiException.conflict("BOOKING_NOT_PENDING", "This booking is not waiting for payment");
         }
@@ -133,18 +141,34 @@ public class BookingService {
             throw ApiException.conflict("EVENT_CLOSED", "This event is no longer open for booking");
         }
 
-        PaymentResult payment = paymentGateway.charge(booking.getReference(), booking.getTotalAmount());
+        String reference = booking.getReference();
+        BigDecimal amount = booking.getTotalAmount();
+        // Checked before any money moves: the rollback hook below needs an active transaction.
+        Assert.state(TransactionSynchronizationManager.isSynchronizationActive(),
+                "pay() must run in a transaction");
+
+        PaymentResult payment = paymentGateway.charge(reference, amount);
         if (!payment.successful()) {
             throw new ApiException(HttpStatus.PAYMENT_REQUIRED, "PAYMENT_FAILED", payment.failureReason());
         }
+        // Must be the very next statement after a successful charge: nothing that can fail may sit between
+        // the charge and this registration, or a failure there would leave the card charged with no refund.
+        // If the transaction rolls back from here on (confirm, flush, commit), the charge is refunded.
+        TransactionSynchronizationManager.registerSynchronization(
+                new RefundChargeOnRollback(paymentGateway, dataSource, bookingId, reference,
+                        payment.transactionId(), amount));
         booking.confirm(payment.transactionId(), now);
         return BookingResponse.from(booking, isCancellable(booking, now));
     }
 
     @Transactional
     public BookingResponse cancel(Long userId, Long bookingId) {
+        // Locked as the first load of the booking (a later query would not refresh a managed entity), so a
+        // concurrent pay or cancel finishes first and we re-check its status. The event is never locked.
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
+                .filter(found -> found.isOwnedBy(userId))
+                .orElseThrow(() -> ApiException.notFound("Booking", bookingId));
         Instant now = Instant.now(clock);
-        Booking booking = findOwnedBooking(userId, bookingId);
         if (!isCancellable(booking, now)) {
             throw ApiException.conflict("NOT_CANCELLABLE", booking.getStatus() == BookingStatus.CONFIRMED
                     ? "Tickets can only be cancelled until " + properties.cancellationCutoff().toHours()
@@ -184,9 +208,10 @@ public class BookingService {
      */
     @Transactional
     public boolean expireHold(Long bookingId) {
+        Optional<Booking> locked = bookingRepository.findByIdForUpdate(bookingId);
+        // Read the clock only after the lock, so a wait does not leave us with a stale time.
         Instant now = Instant.now(clock);
-        Optional<Booking> overdue = bookingRepository.findByIdForUpdate(bookingId)
-                .filter(booking -> booking.isExpired(now));
+        Optional<Booking> overdue = locked.filter(booking -> booking.isExpired(now));
         overdue.ifPresent(Booking::expire);
         return overdue.isPresent();
     }

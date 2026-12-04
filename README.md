@@ -109,6 +109,7 @@ cd frontend && npm install && npm run dev   # UI on http://localhost:5173 (proxi
 
 Configuration is read from environment variables. Required: `JWT_SECRET` (at least 32 bytes, not a
 placeholder; the backend fails to start otherwise) and `DB_PASSWORD`. Optional: `DB_URL`, `DB_USERNAME`,
+`DB_LOCK_TIMEOUT` (default `10s`; give a unit such as `10s` or `500ms`, a bare number means milliseconds),
 `SEED_DEMO_DATA` (default `false`) and, for the frontend build, `VITE_DEMO_MODE` (default `false`).
 
 ## Tests

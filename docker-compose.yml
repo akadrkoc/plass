@@ -28,6 +28,7 @@ services:
       DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required: copy .env.example to .env and set it}"
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET is required: copy .env.example to .env and set it (generate one with: openssl rand -base64 48)}"
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      DB_LOCK_TIMEOUT: ${DB_LOCK_TIMEOUT:-10s}
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:

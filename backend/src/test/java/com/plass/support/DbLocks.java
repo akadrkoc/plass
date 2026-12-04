@@ -1,7 +1,12 @@
 package com.plass.support;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+
+import javax.sql.DataSource;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -31,6 +36,51 @@ public final class DbLocks {
             """;
 
     private DbLocks() {
+    }
+
+    /** A row lock held by a raw JDBC connection; closing it rolls back, which releases the lock. */
+    public interface HeldLock extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * Takes a row lock (e.g. {@code select 1 from bookings where id = ? for update}) on a raw connection
+     * that is not bound to Spring, and keeps it until {@link HeldLock#close()}. Lets a test make any
+     * statement of the application wait for a lock, deterministically.
+     */
+    public static HeldLock holdRowLock(DataSource dataSource, String lockingSql, Object... args)
+            throws SQLException {
+        Connection connection = dataSource.getConnection();
+        try {
+            connection.setAutoCommit(false);
+            try (PreparedStatement statement = connection.prepareStatement(lockingSql)) {
+                for (int i = 0; i < args.length; i++) {
+                    statement.setObject(i + 1, args[i]);
+                }
+                statement.execute();
+            }
+        }
+        catch (SQLException | RuntimeException ex) {
+            closeQuietly(connection);
+            throw ex;
+        }
+        return () -> closeQuietly(connection);
+    }
+
+    private static void closeQuietly(Connection connection) {
+        try {
+            connection.rollback();
+        }
+        catch (SQLException ignored) {
+            // the connection is closed next either way
+        }
+        try {
+            connection.close();
+        }
+        catch (SQLException ignored) {
+            // nothing more to do
+        }
     }
 
     public static int lockWaiters(JdbcTemplate jdbc, String queryLike) {
