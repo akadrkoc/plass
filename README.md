@@ -196,6 +196,11 @@ services coordinate transactions.
   `nb` is typed against the English dictionary, so a missing translation fails the build.
 - **The payment provider sits behind an interface** (`PaymentGateway`), so a real provider can replace
   the simulation without touching booking logic.
+- **Refunds go through a durable outbox** (`refund_requests`). A cancel writes one row per charge in the
+  same transaction, tries it right after commit, and a scheduled job retries with backoff (`app.refund.*`)
+  until it is `DONE`, or `FAILED` after 10 attempts. A payment that rolls back after charging is recorded
+  there too and refunded unless the charge was stored. Reopen a `FAILED` row with
+  `update refund_requests set status = 'PENDING', attempts = 0, next_attempt_at = now() where id = ?`.
 
 ## Possible next steps
 

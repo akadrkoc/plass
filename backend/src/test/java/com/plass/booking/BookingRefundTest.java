@@ -65,6 +65,8 @@ class BookingRefundTest extends IntegrationTest {
 
         verify(paymentGateway, never()).refund(any(), any());
         assertThat(bookingService.findMyBooking(user.getId(), paid.id()).status()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(jdbc.queryForObject("select count(*) from refund_requests where booking_id = ?", Integer.class,
+                paid.id())).isZero();
     }
 
     /**
@@ -97,6 +99,7 @@ class BookingRefundTest extends IntegrationTest {
 
         assertThat(firstTransactionId.get()).isNotNull();
         verify(paymentGateway, times(1)).refund(eq(firstTransactionId.get()), eq(held.totalAmount()));
+        assertOneDonePayNotCommittedRow(firstTransactionId.get());
         assertThat(jdbc.queryForObject("select status from bookings where id = ?", String.class, held.id()))
                 .isEqualTo("PENDING");
         assertThat(jdbc.queryForObject("select payment_reference from bookings where id = ?", String.class,
@@ -136,8 +139,14 @@ class BookingRefundTest extends IntegrationTest {
 
         verify(paymentGateway, times(1)).charge(eq(held.reference()), any());
         verify(paymentGateway, times(1)).refund(eq(transactionId.get()), eq(held.totalAmount()));
+        assertOneDonePayNotCommittedRow(transactionId.get());
         assertThat(jdbc.queryForObject("select status from bookings where id = ?", String.class, held.id()))
                 .isEqualTo("PENDING");
+    }
+
+    private void assertOneDonePayNotCommittedRow(String transactionId) {
+        assertThat(jdbc.queryForList("select source || '/' || status from refund_requests where transaction_id = ?",
+                String.class, transactionId)).containsExactly("PAY_NOT_COMMITTED/DONE");
     }
 
     private BookingResponse paidBooking(User user, Event event) {

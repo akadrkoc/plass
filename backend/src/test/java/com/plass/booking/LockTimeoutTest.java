@@ -133,6 +133,8 @@ class LockTimeoutTest extends IntegrationTest {
         verify(paymentGateway, times(1)).charge(eq(booking.reference()), any());
         assertThat(transactionId.get()).isNotNull();
         verify(paymentGateway, times(1)).refund(eq(transactionId.get()), eq(booking.totalAmount()));
+        assertThat(jdbc.queryForList("select source || '/' || status from refund_requests where transaction_id = ?",
+                String.class, transactionId.get())).containsExactly("PAY_NOT_COMMITTED/DONE");
         assertThat(status(booking)).isEqualTo("PENDING");
     }
 
