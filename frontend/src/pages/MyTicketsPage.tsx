@@ -16,7 +16,7 @@ export function MyTicketsPage() {
   if (bookings.error) return <ApiErrorNotice error={bookings.error} onRetry={bookings.reload} />
 
   const all = bookings.data ?? []
-  const awaitingPayment = all.filter((b) => b.status === 'PENDING' && new Date(b.expiresAt).getTime() > now)
+  const awaitingPayment = all.filter((b) => b.status === 'PENDING' && new Date(b.expiresAt).getTime() > new Date(b.serverTime).getTime())
   const upcoming = all
     .filter((b) => b.status === 'CONFIRMED' && new Date(b.event.startsAt).getTime() > now)
     .sort((a, b) => a.event.startsAt.localeCompare(b.event.startsAt))

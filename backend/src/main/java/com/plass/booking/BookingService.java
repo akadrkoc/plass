@@ -120,7 +120,7 @@ public class BookingService {
         catch (ObjectOptimisticLockingFailureException ex) {
             throw new SeatsUnavailableException(seats.stream().map(Seat::label).sorted().toList());
         }
-        return BookingResponse.from(booking, true);
+        return BookingResponse.from(booking, true, now);
     }
 
     /**
@@ -166,7 +166,7 @@ public class BookingService {
                 new RefundChargeOnRollback(refundOutbox, refundProcessor, bookingId, reference,
                         payment.transactionId(), amount));
         booking.confirm(payment.transactionId(), now);
-        return BookingResponse.from(booking, isCancellable(booking, now));
+        return BookingResponse.from(booking, isCancellable(booking, now), now);
     }
 
     @Transactional
@@ -184,21 +184,22 @@ public class BookingService {
                     : "This booking can no longer be cancelled");
         }
         cancelAndRefund(booking, now, RefundSource.USER_CANCEL);
-        return BookingResponse.from(booking, false);
+        return BookingResponse.from(booking, false, now);
     }
 
     @Transactional(readOnly = true)
     public List<BookingResponse> findMyBookings(Long userId) {
         Instant now = Instant.now(clock);
         return bookingRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-                .map(booking -> BookingResponse.from(booking, isCancellable(booking, now)))
+                .map(booking -> BookingResponse.from(booking, isCancellable(booking, now), now))
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public BookingResponse findMyBooking(Long userId, Long bookingId) {
         Booking booking = findOwnedBooking(userId, bookingId);
-        return BookingResponse.from(booking, isCancellable(booking, Instant.now(clock)));
+        Instant now = Instant.now(clock);
+        return BookingResponse.from(booking, isCancellable(booking, now), now);
     }
 
     /** Used by {@link BookingExpiryJob}: the oldest holds that were not paid in time. */

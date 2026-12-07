@@ -93,6 +93,8 @@ export interface Booking {
   confirmedAt: string | null
   cancelledAt: string | null
   cancellable: boolean
+  /** The server's clock when this response was built; hold times are judged against it, not the device clock. */
+  serverTime: string
   event: {
     id: number
     title: string

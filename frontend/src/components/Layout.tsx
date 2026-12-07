@@ -1,5 +1,6 @@
 import { Link, NavLink, Outlet, ScrollRestoration } from 'react-router'
 import { useAuth } from '../auth/AuthContext'
+import { ErrorNotice } from './Feedback'
 import { LANGUAGES, useI18n } from '../i18n/I18nContext'
 
 const navClass = ({ isActive }: { isActive: boolean }) =>
@@ -8,7 +9,7 @@ const navClass = ({ isActive }: { isActive: boolean }) =>
   }`
 
 export function Layout() {
-  const { user, logout } = useAuth()
+  const { user, logout, restoreFailed, retryRestore } = useAuth()
   const { t } = useI18n()
 
   return (
@@ -61,6 +62,14 @@ export function Layout() {
       </header>
 
       <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-5 py-8 sm:py-10">
+        {restoreFailed && !user && (
+          <div className="mb-6">
+            <ErrorNotice message={t.auth.restoreFailed} onRetry={retryRestore} />
+            <button type="button" onClick={logout} className="mt-2 font-semibold underline underline-offset-4">
+              {t.layout.logOut}
+            </button>
+          </div>
+        )}
         <Outlet />
       </main>
 
