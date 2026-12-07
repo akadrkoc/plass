@@ -17,11 +17,11 @@ const DEMO_ACCOUNTS = DEMO_MODE
 function useNextPath() {
   const [params] = useSearchParams()
   const next = params.get('next')
-  return next && next.startsWith('/') && !next.startsWith('//') ? next : '/'
+  return next && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/'
 }
 
 export function LoginPage() {
-  const { user, login } = useAuth()
+  const { user, login, sessionExpired } = useAuth()
   const { t, errorText } = useI18n()
   const navigate = useNavigate()
   const next = useNextPath()
@@ -47,6 +47,11 @@ export function LoginPage() {
 
   return (
     <AuthFrame title={t.auth.loginTitle} intro={t.auth.loginIntro}>
+      {sessionExpired && (
+        <p role="status" className="mb-4 rounded-lg bg-brass/25 px-3 py-2 text-sm">
+          {t.auth.sessionExpired}
+        </p>
+      )}
       <form onSubmit={submit} className="space-y-4" noValidate>
         <Field label={t.auth.email} id="email">
           <input id="email" type="email" autoComplete="email" required className="field" value={email} onChange={(e) => setEmail(e.target.value)} />

@@ -20,7 +20,8 @@ public record BookingResponse(
         Instant cancelledAt,
         boolean cancellable,
         EventInfo event,
-        List<SeatInfo> seats) {
+        List<SeatInfo> seats,
+        Instant serverTime) {
 
     public record EventInfo(Long id, String title, EventCategory category, Instant startsAt, String venueName,
             String city) {
@@ -29,7 +30,7 @@ public record BookingResponse(
     public record SeatInfo(Long seatId, String row, int number, SeatTier tier, BigDecimal price) {
     }
 
-    static BookingResponse from(Booking booking, boolean cancellable) {
+    static BookingResponse from(Booking booking, boolean cancellable, Instant now) {
         Event event = booking.getEvent();
         EventInfo eventInfo = new EventInfo(event.getId(), event.getTitle(), event.getCategory(),
                 event.getStartsAt(), event.getVenue().getName(), event.getVenue().getCity());
@@ -51,6 +52,7 @@ public record BookingResponse(
                 booking.getCancelledAt(),
                 cancellable,
                 eventInfo,
-                seats);
+                seats,
+                now);
     }
 }

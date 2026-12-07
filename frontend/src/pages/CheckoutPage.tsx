@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
+import { ApiError } from '../api/client'
 import { api } from '../api/endpoints'
 import type { Booking } from '../api/types'
 import { useCountdown } from '../components/Countdown'
@@ -18,41 +19,121 @@ export function CheckoutPage() {
 
   if (booking.data.status === 'CONFIRMED') return <Confirmed booking={booking.data} />
   if (booking.data.status !== 'PENDING') return <Closed booking={booking.data} />
+  // The backend treats a PENDING hold at or past expiresAt as expired, even before its expiry job has run.
+  if (holdRunOut(booking.data)) return <Closed booking={{ ...booking.data, status: 'EXPIRED' }} />
   return <Payment booking={booking.data} onChange={booking.setData} />
 }
+
+/** Decided on the server's clock (serverTime), never the device's. */
+function holdRunOut(booking: Booking) {
+  return new Date(booking.serverTime).getTime() >= new Date(booking.expiresAt).getTime()
+}
+
+// While the server still says PENDING after the timer hit zero, ask again a few times (the expiry job runs on a schedule).
+const EXPIRY_RECHECK_MS = 5_000
+const EXPIRY_RECHECKS = 6
 
 function Payment({ booking, onChange }: { booking: Booking; onChange: (booking: Booking) => void }) {
   const { t, f, errorText } = useI18n()
   const navigate = useNavigate()
-  const [busy, setBusy] = useState<'pay' | 'release' | null>(null)
+  const [busy, setBusy] = useState<'pay' | 'release' | 'sync' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const countdown = useCountdown(booking.expiresAt)
+  // True when we could not learn the booking's state; Pay stays off until a reload shows PENDING.
+  const [unsynced, setUnsynced] = useState(false)
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false)
+  const countdown = useCountdown(booking.expiresAt, booking.serverTime)
 
   const holdMs = new Date(booking.expiresAt).getTime() - new Date(booking.createdAt).getTime()
   const share = holdMs > 0 ? countdown.remainingMs / holdMs : 0
 
+  // Timer at zero is not proof the hold is gone: the server decides. Re-check a few times; stop as soon as
+  // a response shows the server's own clock past expiresAt (the page then switches to Closed).
+  const bookingId = booking.id
+  const [recheckDone, setRecheckDone] = useState(false)
+  useEffect(() => {
+    if (!countdown.expired) return
+    let active = true
+    let checks = 0
+    const check = () => {
+      checks += 1
+      api.bookings.get(bookingId).then(
+        (latest) => {
+          if (!active) return
+          onChange(latest)
+          if (latest.status !== 'PENDING' || holdRunOut(latest)) window.clearInterval(timer)
+        },
+        () => {},
+      )
+      if (checks >= EXPIRY_RECHECKS) {
+        window.clearInterval(timer)
+        setRecheckDone(true)
+      }
+    }
+    const timer = window.setInterval(check, EXPIRY_RECHECK_MS)
+    check()
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      setRecheckDone(false) // the next round starts with the "checking" text
+    }
+  }, [countdown.expired, bookingId, onChange])
+  const rechecking = countdown.expired && !recheckDone
+
+  // Pay is pointless once the event has started or the server said EVENT_CLOSED; Release stays available.
+  const [eventClosed, setEventClosed] = useState(false)
+  const closed = eventClosed || new Date(booking.serverTime).getTime() >= new Date(booking.event.startsAt).getTime()
+
+  /** Loads the booking from the server and renders from it; any non-PENDING status swaps the view. */
+  async function sync(messageIfPending: string | null, unknownOutcome = false) {
+    setBusy('sync')
+    try {
+      onChange(await api.bookings.get(bookingId))
+      setUnsynced(false)
+      setError(messageIfPending)
+      setOutcomeUnknown(unknownOutcome)
+    } catch {
+      setUnsynced(true)
+      setError(t.checkout.unconfirmed)
+      setOutcomeUnknown(true)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   async function pay() {
     setBusy('pay')
     setError(null)
+    setOutcomeUnknown(false)
     try {
-      onChange(await api.bookings.pay(booking.id))
-    } catch (e) {
-      setError(errorText(e, t.checkout.paymentFailed))
+      onChange(await api.bookings.pay(bookingId))
       setBusy(null)
+    } catch (e) {
+      // A decline is a definite failure. Anything else (409, network, 5xx) may or may not have charged: ask the server.
+      if (e instanceof ApiError && (e.status === 402 || e.code === 'PAYMENT_FAILED')) {
+        setError(errorText(e, t.checkout.paymentFailed))
+        setBusy(null)
+        return
+      }
+      if (e instanceof ApiError && e.code === 'EVENT_CLOSED') setEventClosed(true)
+      const unknown = !(e instanceof ApiError) || e.status === 0 || e.status >= 500
+      await sync(unknown ? t.checkout.unconfirmed : errorText(e, t.checkout.paymentFailed), unknown)
     }
   }
 
   async function release() {
     setBusy('release')
+    setError(null)
     try {
-      await api.bookings.cancel(booking.id)
-    } finally {
+      await api.bookings.cancel(bookingId)
       navigate(`/events/${booking.event.id}`)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        await sync(errorText(e, t.checkout.releaseFailed))
+      } else {
+        setError(errorText(e, t.checkout.releaseFailed))
+        setBusy(null)
+      }
     }
-  }
-
-  if (countdown.expired) {
-    return <Closed booking={{ ...booking, status: 'EXPIRED' }} />
   }
 
   return (
@@ -102,14 +183,47 @@ function Payment({ booking, onChange }: { booking: Booking; onChange: (booking: 
       <aside className="h-max rounded-3xl bg-ink p-6 text-white lg:sticky lg:top-24">
         <h2 className="text-3xl font-bold">{t.checkout.payment}</h2>
         <p className="mt-3 text-white/75">{t.checkout.demoNote}</p>
+        {countdown.expired && !error && (
+          <p role="status" className="mt-4 rounded-lg bg-white/10 px-3 py-2 text-sm">
+            {rechecking ? t.checkout.holdRanOut : t.checkout.holdRanOutIdle}
+          </p>
+        )}
+        {closed && !error && !countdown.expired && (
+          <p role="alert" className="mt-4 rounded-lg bg-curtain px-3 py-2 text-sm">
+            {t.errors.EVENT_CLOSED}
+          </p>
+        )}
         {error && (
           <p role="alert" className="mt-4 rounded-lg bg-curtain px-3 py-2 text-sm">
             {error}
+            {outcomeUnknown && (
+              <>
+                {' '}
+                <Link to="/tickets" className="font-semibold underline">
+                  {t.checkout.goToTickets}
+                </Link>
+              </>
+            )}
           </p>
         )}
-        <button type="button" className="btn btn-light mt-6 w-full" onClick={pay} disabled={busy !== null}>
+        <button
+          type="button"
+          className="btn btn-light mt-6 w-full"
+          onClick={pay}
+          disabled={busy !== null || unsynced || countdown.expired || closed}
+        >
           {busy === 'pay' ? t.checkout.paying : t.checkout.pay(f.money(booking.totalAmount))}
         </button>
+        {(unsynced || countdown.expired) && (
+          <button
+            type="button"
+            className="mt-3 w-full rounded-full border border-white/40 py-2 text-sm font-semibold hover:bg-white/10"
+            onClick={() => sync(outcomeUnknown ? t.checkout.unconfirmed : null, outcomeUnknown)}
+            disabled={busy !== null}
+          >
+            {busy === 'sync' ? t.checkout.checking : t.checkout.checkAgain}
+          </button>
+        )}
         <button
           type="button"
           className="mt-3 w-full rounded-full py-2 text-sm font-semibold text-white/75 hover:text-white hover:underline"

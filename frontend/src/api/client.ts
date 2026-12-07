@@ -8,10 +8,10 @@ export const tokenStore = {
   clear: () => localStorage.removeItem(TOKEN_KEY),
 }
 
-let onUnauthorized: () => void = () => {}
+let onUnauthorized: (rejectedToken: string) => void = () => {}
 
 /** Lets the auth layer react when the server rejects our token (e.g. it expired). */
-export function setUnauthorizedHandler(handler: () => void) {
+export function setUnauthorizedHandler(handler: (rejectedToken: string) => void) {
   onUnauthorized = handler
 }
 
@@ -37,7 +37,8 @@ type Method = 'GET' | 'POST'
 
 async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
-  const token = tokenStore.get()
+  // Login and register are anonymous: a stale token must not be sent, and their 401 is a wrong password.
+  const token = path === '/auth/login' || path === '/auth/register' ? null : tokenStore.get()
   if (token) headers.Authorization = `Bearer ${token}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
@@ -53,7 +54,7 @@ async function request<T>(method: Method, path: string, body?: unknown): Promise
   }
 
   if (response.status === 401 && token) {
-    onUnauthorized()
+    onUnauthorized(token)
   }
   if (!response.ok) {
     const problem = await response.json().catch(() => undefined)

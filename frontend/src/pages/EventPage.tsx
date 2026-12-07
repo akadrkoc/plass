@@ -36,6 +36,22 @@ export function EventPage() {
     return () => window.clearInterval(timer)
   }, [reloadSeats])
 
+  // Drop picked seats that are no longer available, so one that is freed later does not silently
+  // rejoin the selection. `lostIds` remembers them so the user is still told.
+  const [lostIds, setLostIds] = useState<Set<number>>(new Set())
+  const [checkedSeats, setCheckedSeats] = useState<Seat[] | undefined>()
+  if (seats.data && seats.data !== checkedSeats) {
+    // Adjusting state while rendering (instead of in an effect) when fresh seat data arrives.
+    setCheckedSeats(seats.data)
+    const unavailable = new Set(seats.data.filter((seat) => seat.status !== 'AVAILABLE').map((seat) => seat.id))
+    const gone = [...selected].filter((id) => unavailable.has(id))
+    // A seat that is available again is forgotten, so the notice cannot come back for it later.
+    setLostIds(new Set([...lostIds, ...gone].filter((id) => unavailable.has(id))))
+    if (gone.length > 0) {
+      setSelected(new Set([...selected].filter((id) => !unavailable.has(id))))
+    }
+  }
+
   const prices = useMemo(() => {
     const map = { VIP: 0, PREMIUM: 0, STANDARD: 0 } as Record<SeatTier, number>
     event.data?.prices.forEach((p) => (map[p.tier] = p.price))
@@ -49,7 +65,7 @@ export function EventPage() {
 
   // Seats someone else booked since we picked them drop out of the selection automatically.
   const chosen = (seats.data ?? []).filter((seat) => selected.has(seat.id) && seat.status === 'AVAILABLE')
-  const lost = (seats.data ?? []).filter((seat) => selected.has(seat.id) && seat.status !== 'AVAILABLE')
+  const lost = (seats.data ?? []).filter((seat) => lostIds.has(seat.id) && seat.status !== 'AVAILABLE')
   const chosenIds = new Set(chosen.map((seat) => seat.id))
   const total = chosen.reduce((sum, seat) => sum + prices[seat.tier], 0)
   const available = seats.data ? seats.data.filter((seat) => seat.status === 'AVAILABLE').length : show.availableSeats
