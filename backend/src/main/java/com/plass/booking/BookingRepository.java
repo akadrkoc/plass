@@ -31,7 +31,33 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
     @Query("select b from Booking b where b.id = :id")
     Optional<Booking> findByIdForUpdate(@Param("id") Long id);
 
-    List<Booking> findByUserIdAndEventIdAndStatus(Long userId, Long eventId, BookingStatus status);
+    /** The user's own PENDING holds on one event, locked in id order (replaced by a new hold). */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select b from Booking b
+            where b.user.id = :userId and b.event.id = :eventId
+              and b.status = com.plass.booking.BookingStatus.PENDING
+            order by b.id
+            """)
+    List<Booking> findPendingByUserAndEventForUpdate(@Param("userId") Long userId, @Param("eventId") Long eventId);
+
+    /** Unexpired PENDING holds on events other than eventId that have not started (those cannot be paid). */
+    @Query("""
+            select count(b) from Booking b
+            where b.user.id = :userId and b.event.id <> :eventId
+              and b.status = com.plass.booking.BookingStatus.PENDING and b.expiresAt > :now
+              and b.event.startsAt > :now
+            """)
+    long countActiveHoldsOnOtherEvents(@Param("userId") Long userId, @Param("eventId") Long eventId,
+            @Param("now") Instant now);
+
+    /** Seats (booking items) the user already owns in CONFIRMED bookings of this event. */
+    @Query("""
+            select count(i) from BookingItem i
+            where i.booking.user.id = :userId and i.booking.event.id = :eventId
+              and i.booking.status = com.plass.booking.BookingStatus.CONFIRMED
+            """)
+    long countConfirmedSeats(@Param("userId") Long userId, @Param("eventId") Long eventId);
 
     /**
      * Pending and paid bookings of an event, locked like {@link #findByIdForUpdate}. Used when an event

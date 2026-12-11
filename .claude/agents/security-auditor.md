@@ -40,7 +40,7 @@ If the caller gives a diff or branch, review that change (`git diff main...HEAD`
   Known admin credentials in production?
 - **OWASP:** injection (JPQL/Specifications built from input), mass assignment on request records,
   input validation and size limits, error responses leaking internals, CORS, security headers in
-  `frontend/nginx.conf`, JWT in `localStorage` (XSS impact), dependency versions in `pom.xml` /
+  `frontend/default.conf.template`, JWT in `localStorage` (XSS impact), dependency versions in `pom.xml` /
   `package.json`.
 - **Containers:** non-root user, exposed ports (DB on 5432 to host), secrets passed as env.
 

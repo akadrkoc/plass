@@ -13,7 +13,7 @@ The core problem: **two people must never get the same seat, and money must neve
 backend/   Java 21, Spring Boot 4.1 (Web MVC, Data JPA / Hibernate 7, Validation, Security 7, Actuator)
            PostgreSQL 17, Flyway, springdoc-openapi. Tests: JUnit 5, Mockito, AssertJ, MockMvc, Testcontainers
 frontend/  React 19, TypeScript, Vite, React Router, Tailwind CSS 4. No test runner; lint + type check only
-docker-compose.yml   db (postgres:17-alpine) + backend (:8080) + frontend (nginx, :3000 → proxies /api)
+docker-compose.yml   db (postgres:17-alpine) + backend (:8080) + frontend (nginx, :3000 → proxies /api, rate limits)
 .github/workflows/ci.yml   backend: ./mvnw -B verify   frontend: npm ci, npm run lint, npm run build
 scripts/pay-race.sh   manual double-pay check against a running stack
 ```
@@ -47,7 +47,7 @@ wrapper → `ApiError` with `code`, `endpoints.ts`, `types.ts`), `auth/`, `i18n/
 - **Schema:** owned by Flyway (`db/migration/V<n>__*.sql`); Hibernate is `ddl-auto: validate`.
   Never edit an applied migration; add a new one.
 - **Config:** business limits live in `app.booking.*` (`hold-duration: 10m`, `max-seats-per-booking: 6`,
-  `cancellation-cutoff: 24h`) via `BookingProperties`; don't hard-code them.
+  `cancellation-cutoff: 24h`, `max-active-holds-per-user: 3`, `max-seats-per-user-per-event: 6`) via `BookingProperties`; don't hard-code them.
 - **Comments** explain *why* (lock choice, race being prevented), in plain English.
 - **Frontend text:** every user-visible string goes in `i18n/messages.ts` for both `en` and `nb`.
   `nb` is typed as `Messages`, so a missing key fails `npm run build`.
@@ -88,16 +88,29 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
    (`EventRepository.findByIdForUpdate`, native query), so concurrent cancels and new holds wait. It then
    locks active bookings (`findActiveByEventIdForUpdate`), waits for in-flight payments, cancels everything
    and refunds every charge. It is refused once the event has started (`409 EVENT_ALREADY_STARTED`).
-   **Any code that inserts a booking must first take `findByIdForShare` on its event** (as `holdSeats`
-   does, as its first statement); otherwise a booking created during a cancel can be missed.
-   **Global lock order: event → booking → refund_request / seat.** A `refund_requests` row is only locked
+   **Any code that inserts a booking must first take `findByIdForShare` on its event, then the user's row
+   (`UserRepository.lockForHold`, `FOR NO KEY UPDATE NOWAIT`)** (as `holdSeats` does, as its first two DB
+   statements); otherwise a booking created during a cancel can be missed.
+   **Global lock order: event → user → booking → refund_request / seat.** Only `holdSeats` takes the user lock, and it never waits for it (NOWAIT). A `refund_requests` row is only locked
    by a transaction that already holds its booking's lock, or by a single statement holding no other lock.
    `pay`, expiry and user cancel start at the booking
    (`findByIdForUpdate`) and never lock the event; never add an event lock after a booking lock. Every lock
    wait is bounded by `app.db.lock-timeout` (Postgres `lock_timeout`, set per connection by Hikari,
    default 10s) and surfaces as `409 TRY_AGAIN` (the expiry job logs it and retries on the next run).
 
-Concurrency proof lives in `BookingConcurrencyTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
+8. **Per-user hold limits** (`app.booking.max-active-holds-per-user: 3`, `max-seats-per-user-per-event: 6`)
+   are checked in `holdSeats` under the user lock: a new hold on the same event replaces the previous one
+   (locked with `findPendingByUserAndEventForUpdate`, so it waits for that hold's payment); unexpired holds on
+   other events that have not started count toward `409 HOLD_LIMIT_REACHED`; confirmed seats plus the new hold
+   count toward `409 SEAT_LIMIT_REACHED`. A second concurrent hold by the same user gets `409 TRY_AGAIN`.
+9. **Rate limits:** nginx limits per client IP (`frontend/default.conf.template`, `NGINX_*` env, `429
+   RATE_LIMITED`) and overwrites `X-Forwarded-For`; `LoginThrottle` allows 5 failed logins per account
+   (normalised email) per 15 min (`app.auth.login-throttle.*`, `429 LOGIN_THROTTLED` with `Retry-After`),
+   in memory, single instance; when its map is full it stops tracking new emails (fails open; nginx still
+   limits per IP). Unknown emails are throttled and hashed the same way (no account probing), and the
+   login lookup must use exactly the throttle key (the normalised email), never a case-insensitive match.
+
+Concurrency proof lives in `BookingConcurrencyTest`, `BookingLimitsTest`, `LoginThrottleApiTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
 `LockTimeoutTest`, `RefundOutboxTest`, `RefundOutboxLockTimeoutTest`.
 
 ## Build and test commands

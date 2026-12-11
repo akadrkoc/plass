@@ -112,6 +112,25 @@ placeholder; the backend fails to start otherwise) and `DB_PASSWORD`. Optional: 
 `DB_LOCK_TIMEOUT` (default `10s`; give a unit such as `10s` or `500ms`, a bare number means milliseconds),
 `SEED_DEMO_DATA` (default `false`) and, for the frontend build, `VITE_DEMO_MODE` (default `false`).
 
+### Rate limits
+
+nginx limits requests per client IP and answers `429` with a problem+json body (`code: RATE_LIMITED`) and
+`Retry-After`. Defaults: general API 120/min (burst 60), `POST /api/auth/login` 10/min (burst 5),
+`POST /api/auth/register` 5/min (burst 2), hold creation `POST /api/bookings` 10/min (burst 5). Override
+with `NGINX_RATE_API`, `NGINX_RATE_LOGIN`, `NGINX_RATE_REGISTER`, `NGINX_RATE_HOLD` (for example `10r/m`)
+and the matching `NGINX_BURST_*` variables; all are optional (see `.env.example`).
+
+- Many users behind one IP (mobile carrier NAT, offices) share the per-IP limits. Tune them with the `NGINX_*`
+  variables and watch nginx's `limit_req` warn logs.
+- Docker Desktop on macOS/Windows may show every client as one gateway IP, so the limits become global there.
+- If you put a proxy or load balancer in front of the frontend container, nginx sees only the proxy's IP. Add
+  `set_real_ip_from <proxy CIDR>;` and `real_ip_header X-Forwarded-For;` (that CIDR only) to
+  `frontend/default.conf.template`. nginx always overwrites `X-Forwarded-For` with the address it sees.
+
+The backend adds its own limits: 5 failed logins per account in 15 minutes gives `429 LOGIN_THROTTLED`, and a
+user can have 3 active holds and 6 seats per event, otherwise `409`. The per-account login throttle can be used to
+keep a known account temporarily locked; this is an accepted trade-off.
+
 ## Tests
 
 ```bash

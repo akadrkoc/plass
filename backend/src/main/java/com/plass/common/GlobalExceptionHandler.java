@@ -3,6 +3,8 @@ package com.plass.common;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.plass.booking.HoldLimitReachedException;
+import com.plass.booking.SeatLimitReachedException;
 import com.plass.booking.SeatsUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +38,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (ex instanceof SeatsUnavailableException seatsEx) {
             problem.setProperty("seats", seatsEx.getSeatLabels());
         }
-        return ResponseEntity.status(ex.getStatus()).body(problem);
+        if (ex instanceof HoldLimitReachedException holdEx) {
+            problem.setProperty("limit", holdEx.getLimit());
+        }
+        if (ex instanceof SeatLimitReachedException limitEx) {
+            problem.setProperty("limit", limitEx.getLimit());
+            problem.setProperty("remaining", limitEx.getRemaining());
+        }
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(ex.getStatus());
+        if (ex instanceof RateLimitedException rateEx) {
+            problem.setProperty("retryAfterSeconds", rateEx.getRetryAfterSeconds());
+            response.header(HttpHeaders.RETRY_AFTER, String.valueOf(rateEx.getRetryAfterSeconds()));
+        }
+        return response.body(problem);
     }
 
     /** Last line of defence when two transactions update the same row at the same time. */

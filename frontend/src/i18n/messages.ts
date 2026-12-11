@@ -99,6 +99,7 @@ const en = {
     lostSeats: (labels: string, count: number) =>
       `${labels} ${count === 1 ? 'was' : 'were'} just booked by someone else.`,
     reserveFailed: 'Could not reserve the seats. Please try again.',
+    myTicketsLink: 'Go to My tickets',
     reserving: 'Reserving',
     reserveSeats: 'Reserve seats',
     reserveCount: (n: number) => `Reserve ${n === 1 ? '1 seat' : `${n} seats`}`,
@@ -283,6 +284,17 @@ const en = {
     TRY_AGAIN: 'This is being updated by another request right now. Please try again in a moment.',
     SEATS_UNAVAILABLE: (labels: string) => `Sorry, these seats were just taken: ${labels}`,
     VALIDATION_FAILED: 'Some fields are invalid.',
+    RATE_LIMITED: 'Too many requests. Please wait a moment and try again.',
+    LOGIN_THROTTLED: 'Too many failed login attempts. Please wait a few minutes and try again.',
+    HOLD_LIMIT_REACHED: (limit?: number) =>
+      limit === undefined
+        ? 'You already have too many seat reservations in progress. Pay for or cancel one in My tickets first.'
+        : `You already have ${limit} seat reservations in progress. Pay for or cancel one in My tickets first.`,
+    SEAT_LIMIT_REACHED: (limit?: number, remaining?: number) => {
+      const max = limit === undefined ? 'You have reached the ticket limit for this event.' : `You can buy at most ${limit} tickets for this event.`
+      if (remaining === undefined) return max
+      return remaining > 0 ? `${max} You can add ${remaining} more.` : `${max} You cannot add any more.`
+    },
     network: 'Could not reach the server. Check your connection and try again.',
     unauthorized: 'Please log in to continue.',
     generic: 'Something went wrong. Please try again.',
@@ -398,6 +410,7 @@ const nb: Messages = {
     justTaken: (labels) => `${labels} ble nettopp tatt. Velg andre seter.`,
     lostSeats: (labels) => `${labels} ble nettopp bestilt av noen andre.`,
     reserveFailed: 'Kunne ikke reservere setene. Prøv igjen.',
+    myTicketsLink: 'Gå til Mine billetter',
     reserving: 'Reserverer',
     reserveSeats: 'Reserver seter',
     reserveCount: (n) => `Reserver ${n === 1 ? '1 sete' : `${n} seter`}`,
@@ -581,6 +594,17 @@ const nb: Messages = {
     TRY_AGAIN: 'Dette oppdateres av en annen forespørsel akkurat nå. Prøv igjen om litt.',
     SEATS_UNAVAILABLE: (labels) => `Beklager, disse setene ble nettopp tatt: ${labels}`,
     VALIDATION_FAILED: 'Noen felt er ugyldige.',
+    RATE_LIMITED: 'For mange forespørsler. Vent litt og prøv igjen.',
+    LOGIN_THROTTLED: 'For mange mislykkede innloggingsforsøk. Vent noen minutter og prøv igjen.',
+    HOLD_LIMIT_REACHED: (limit) =>
+      limit === undefined
+        ? 'Du har allerede for mange reservasjoner på gang. Betal for eller kanseller en under Mine billetter først.'
+        : `Du har allerede ${limit} reservasjoner på gang. Betal for eller kanseller en under Mine billetter først.`,
+    SEAT_LIMIT_REACHED: (limit, remaining) => {
+      const max = limit === undefined ? 'Du har nådd billettgrensen for dette arrangementet.' : `Du kan kjøpe maks ${limit} billetter til dette arrangementet.`
+      if (remaining === undefined) return max
+      return remaining > 0 ? `${max} Du kan legge til ${remaining} til.` : `${max} Du kan ikke legge til flere.`
+    },
     network: 'Får ikke kontakt med serveren. Sjekk tilkoblingen og prøv igjen.',
     unauthorized: 'Logg inn for å fortsette.',
     generic: 'Noe gikk galt. Prøv igjen.',

@@ -1,0 +1,90 @@
+# This file is a template: the official nginx image runs envsubst on /etc/nginx/templates/*.template at
+# start-up and writes the result to /etc/nginx/conf.d/. It substitutes every environment variable that is
+# defined, so the Dockerfile sets NGINX_ENVSUBST_FILTER to limit that to NGINX_RATE_* / NGINX_BURST_*;
+# nginx's own $variables are left alone.
+#
+# Rate limits are per client IP ($binary_remote_addr). Never key them on X-Forwarded-For: the client controls it.
+# CAVEAT: Docker Desktop on macOS/Windows may present every client as one gateway IP, which turns these
+# per-client limits into one global limit there. On Linux hosts the real client IP is seen.
+# CAVEAT: if a proxy or load balancer is put in front of this container, every client looks like the proxy
+# until you add `set_real_ip_from <proxy CIDR>;` and `real_ip_header X-Forwarded-For;` (that CIDR only).
+
+limit_req_zone $binary_remote_addr zone=api:10m      rate=${NGINX_RATE_API};
+limit_req_zone $binary_remote_addr zone=login:10m    rate=${NGINX_RATE_LOGIN};
+limit_req_zone $binary_remote_addr zone=register:10m rate=${NGINX_RATE_REGISTER};
+
+# Hold creation is POST /api/bookings. An empty key is not counted, so GET /api/bookings (my tickets) is not limited here.
+map $request_method $hold_key {
+    POST    $binary_remote_addr;
+    default "";
+}
+limit_req_zone $hold_key zone=hold:10m rate=${NGINX_RATE_HOLD};
+
+limit_req_status 429;
+limit_req_log_level warn;
+
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+
+    # Overwrite (not append to) the client's X-Forwarded-For: the backend trusts it
+    # (forward-headers-strategy: framework), so a client-supplied value must never reach it.
+    # No location below sets its own proxy_set_header, so these are inherited by all of them.
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Spring (forward-headers-strategy: framework) also reads these, and Forwarded takes precedence over
+    # X-Forwarded-For. An empty value drops the client's header; Host-related ones are set from our own view.
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+
+    # Our own 429 only. The backend's 429 (e.g. LOGIN_THROTTLED) passes through unchanged because
+    # proxy_intercept_errors stays off.
+    error_page 429 @rate_limited;
+    location @rate_limited {
+        default_type application/problem+json;
+        add_header Retry-After 60 always;
+        return 429 '{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"Too many requests. Please wait a moment and try again.","code":"RATE_LIMITED"}';
+    }
+
+    # The React app: unknown paths fall back to index.html so client-side routes work on refresh.
+    location / {
+        try_files $uri /index.html;
+    }
+
+    # Hashed build assets never change, so browsers may cache them for a long time.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # Stricter limits for the abuse-prone endpoints. limit_req is not inherited by a location that sets its
+    # own, so each repeats the general "api" limit. ^~ beats the regex location below; "=" is exact, so
+    # /api/bookings/{id}/pay falls under the general limit only.
+    location ^~ /api/auth/login {
+        limit_req zone=api burst=${NGINX_BURST_API} nodelay;
+        limit_req zone=login burst=${NGINX_BURST_LOGIN} nodelay;
+        proxy_pass http://backend:8080;
+    }
+
+    location ^~ /api/auth/register {
+        limit_req zone=api burst=${NGINX_BURST_API} nodelay;
+        limit_req zone=register burst=${NGINX_BURST_REGISTER} nodelay;
+        proxy_pass http://backend:8080;
+    }
+
+    location = /api/bookings {
+        limit_req zone=api burst=${NGINX_BURST_API} nodelay;
+        limit_req zone=hold burst=${NGINX_BURST_HOLD} nodelay;
+        proxy_pass http://backend:8080;
+    }
+
+    # API and API docs are served by the Spring Boot container.
+    location ~ ^/(api|swagger-ui|v3/api-docs)(/|\.html|$) {
+        limit_req zone=api burst=${NGINX_BURST_API} nodelay;
+        proxy_pass http://backend:8080;
+    }
+}

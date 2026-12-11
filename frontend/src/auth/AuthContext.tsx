@@ -44,9 +44,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch((error: unknown) => {
         if (!current()) return
-        // Keep the token only for transient failures (network, 5xx) so a blip does not log the user out.
+        // Keep the token only for transient failures (network, 429, 5xx) so a blip does not log the user out.
         // Any other answer (401 already handled, 404 for a deleted user, 403...) means the token is useless.
-        if (error instanceof ApiError && error.status !== 0 && error.status < 500) {
+        if (error instanceof ApiError && error.status !== 0 && error.status !== 429 && error.status < 500) {
           if (error.status !== 401) {
             tokenStore.clear()
             setSessionExpired(true)

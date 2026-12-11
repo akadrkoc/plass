@@ -58,11 +58,12 @@ class AuthServiceTest {
         UserRepository users = mock(UserRepository.class);
         PasswordEncoder encoder = mock(PasswordEncoder.class);
         when(encoder.encode(anyString())).thenReturn("hash");
-        when(users.existsByEmailIgnoreCase(anyString())).thenReturn(false);
+        when(users.existsByEmail(anyString())).thenReturn(false);
         DataIntegrityViolationException other = violation("fk_something");
         when(users.saveAndFlush(any(User.class))).thenThrow(other);
-        AuthService service = new AuthService(users, encoder, mock(TokenService.class),
-                Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        Clock clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+        AuthService service = new AuthService(users, encoder, mock(TokenService.class), clock,
+                new LoginThrottle(new LoginThrottleProperties(5, java.time.Duration.ofMinutes(15), 100_000), clock));
 
         assertThatThrownBy(() -> service.register(new RegisterRequest("Ada Lovelace", "ada@test.dev", "Secret123")))
                 .isSameAs(other);

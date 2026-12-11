@@ -3,13 +3,16 @@ package com.plass.auth;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Locale;
+import java.util.Optional;
 
 import com.plass.common.ApiException;
+import com.plass.common.RateLimitedException;
 import com.plass.user.Role;
 import com.plass.user.User;
 import com.plass.user.UserRepository;
 import com.plass.user.UserResponse;
 import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -23,9 +26,15 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
     private final Clock clock;
+    private final LoginThrottle loginThrottle;
+    /** Checked for unknown emails so they cost one BCrypt comparison, like a wrong password. */
+    private final String dummyHash;
 
+    @Autowired
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder,
-            TokenService tokenService, Clock clock) {
+            TokenService tokenService, Clock clock, LoginThrottle loginThrottle) {
+        this.loginThrottle = loginThrottle;
+        this.dummyHash = passwordEncoder.encode("plass-dummy-password");
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
@@ -35,7 +44,7 @@ public class AuthService {
     @Transactional
     public AuthResponse register(RegisterRequest request) {
         String email = normalizeEmail(request.email());
-        if (userRepository.existsByEmailIgnoreCase(email)) {
+        if (userRepository.existsByEmail(email)) {
             throw ApiException.conflict("EMAIL_TAKEN", "An account with this email already exists");
         }
         User user;
@@ -70,14 +79,31 @@ public class AuthService {
         return false;
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Deliberately not @Transactional: the repository call holds a connection only for the query, so
+     * no database connection is held during BCrypt and a login flood cannot starve holds and payments of
+     * connections. User has no lazy associations, so building the response afterwards is safe. The lookup
+     * is an exact match on the normalised email (the same string the throttle uses), not a SQL upper()
+     * comparison, which folds some Unicode characters differently from Java and would let one account
+     * be reached through several throttle keys.
+     */
     public AuthResponse login(LoginRequest request) {
-        // Same error for "unknown email" and "wrong password" so attackers can't probe for accounts.
-        User user = userRepository.findByEmailIgnoreCase(normalizeEmail(request.email()))
-                .filter(candidate -> passwordEncoder.matches(request.password(), candidate.getPasswordHash()))
-                .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "BAD_CREDENTIALS",
-                        "Invalid email or password"));
-        return toAuthResponse(user);
+        String email = normalizeEmail(request.email());
+        // Before the lookup and before BCrypt: a throttled request must cost nothing, even with the
+        // right password.
+        loginThrottle.tryAcquire(email).ifPresent(retryAfter -> {
+            throw RateLimitedException.loginThrottled(retryAfter);
+        });
+        // Same error for "unknown email" and "wrong password" so attackers can't probe for accounts,
+        // and the same cost (one BCrypt check) so timing does not reveal it either.
+        Optional<User> found = userRepository.findByEmail(email);
+        boolean matches = passwordEncoder.matches(request.password(),
+                found.map(User::getPasswordHash).orElse(dummyHash));
+        if (found.isEmpty() || !matches) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "BAD_CREDENTIALS", "Invalid email or password");
+        }
+        loginThrottle.reset(email);
+        return toAuthResponse(found.get());
     }
 
     @Transactional(readOnly = true)
@@ -92,7 +118,7 @@ public class AuthService {
         return new AuthResponse(token.value(), token.expiresAt(), UserResponse.from(user));
     }
 
-    private static String normalizeEmail(String email) {
+    static String normalizeEmail(String email) {
         return email.trim().toLowerCase(Locale.ROOT);
     }
 }

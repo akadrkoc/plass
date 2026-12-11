@@ -51,6 +51,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const errorText = (error: unknown, fallback?: string) => {
       if (!(error instanceof ApiError)) return fallback ?? t.errors.generic
       if (error.code === 'SEATS_UNAVAILABLE') return t.errors.SEATS_UNAVAILABLE(t.common.joinList(error.seats))
+      if (error.code === 'HOLD_LIMIT_REACHED') return t.errors.HOLD_LIMIT_REACHED(error.limit)
+      if (error.code === 'SEAT_LIMIT_REACHED') return t.errors.SEAT_LIMIT_REACHED(error.limit, error.remaining)
       if (error.code === 'NETWORK') return t.errors.network
       const known = error.code ? t.errors[error.code as keyof Messages['errors']] : undefined
       if (typeof known === 'string') return known

@@ -40,6 +40,16 @@ services:
       context: ./frontend
       args:
         VITE_DEMO_MODE: ${VITE_DEMO_MODE:-false}
+    environment:
+      # Per-client-IP rate limits (nginx). Defaults match the image; see .env.example
+      NGINX_RATE_API: ${NGINX_RATE_API:-120r/m}
+      NGINX_BURST_API: ${NGINX_BURST_API:-60}
+      NGINX_RATE_LOGIN: ${NGINX_RATE_LOGIN:-10r/m}
+      NGINX_BURST_LOGIN: ${NGINX_BURST_LOGIN:-5}
+      NGINX_RATE_REGISTER: ${NGINX_RATE_REGISTER:-5r/m}
+      NGINX_BURST_REGISTER: ${NGINX_BURST_REGISTER:-2}
+      NGINX_RATE_HOLD: ${NGINX_RATE_HOLD:-10r/m}
+      NGINX_BURST_HOLD: ${NGINX_BURST_HOLD:-5}
     ports:
       - "3000:80"
     depends_on:

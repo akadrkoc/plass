@@ -80,7 +80,7 @@ class BookingServiceTest {
     void setUp() {
         // pay() must run inside a transaction; a unit test has none, so it only sets up the synchronization.
         TransactionSynchronizationManager.initSynchronization();
-        BookingProperties properties = new BookingProperties(Duration.ofMinutes(10), 6, Duration.ofHours(24));
+        BookingProperties properties = new BookingProperties(Duration.ofMinutes(10), 6, Duration.ofHours(24), 3, 6);
         service = new BookingService(bookingRepository, eventRepository, seatRepository, userRepository,
                 paymentGateway, referenceGenerator, properties, events, Clock.fixed(NOW, ZoneOffset.UTC), refundOutbox,
                 refundProcessor);

@@ -3,12 +3,14 @@ package com.plass.support;
 import java.security.SecureRandom;
 import java.util.Base64;
 
+import com.plass.auth.LoginThrottle;
 import com.plass.auth.TokenService;
 import com.plass.event.EventService;
 import com.plass.event.SeatRepository;
 import com.plass.user.UserRepository;
 import com.plass.venue.VenueRepository;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -68,6 +70,15 @@ public abstract class IntegrationTest {
 
     @Autowired
     protected MutableClock clock;
+
+    @Autowired
+    private LoginThrottle loginThrottle;
+
+    /** The throttle is in-memory state shared by every test of a cached context: start each test clean. */
+    @BeforeEach
+    void clearLoginThrottle() {
+        loginThrottle.clear();
+    }
 
     @AfterEach
     void resetClock() {
