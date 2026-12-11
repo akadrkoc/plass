@@ -23,6 +23,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 /**
  * Base class for tests that need the full application and a real PostgreSQL database.
@@ -48,7 +49,10 @@ public abstract class IntegrationTest {
     /** Random per JVM, never committed: a literal test secret could be copied into a real deployment. */
     private static final String JWT_SECRET = randomSecret();
 
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine");
+    // Must match the postgres image pinned in docker-compose.yml.
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(DockerImageName
+            .parse("postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67")
+            .asCompatibleSubstituteFor("postgres"));
 
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {

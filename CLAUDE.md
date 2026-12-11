@@ -13,8 +13,11 @@ The core problem: **two people must never get the same seat, and money must neve
 backend/   Java 21, Spring Boot 4.1 (Web MVC, Data JPA / Hibernate 7, Validation, Security 7, Actuator)
            PostgreSQL 17, Flyway, springdoc-openapi. Tests: JUnit 5, Mockito, AssertJ, MockMvc, Testcontainers
 frontend/  React 19, TypeScript, Vite, React Router, Tailwind CSS 4. No test runner; lint + type check only
-docker-compose.yml   db (postgres:17-alpine) + backend (:8080) + frontend (nginx, :3000 → proxies /api, rate limits)
-.github/workflows/ci.yml   backend: ./mvnw -B verify   frontend: npm ci, npm run lint, npm run build
+docker-compose.yml   db (postgres) + backend (:8080) + frontend (unprivileged nginx, :3000 → 8080; proxies /api,
+                     rate limits, CSP and security headers); images pinned by digest, healthchecks, memory limits
+.github/workflows/ci.yml   backend: ./mvnw -B verify, then fails if any test was skipped   frontend: npm ci, lint,
+                           build   images: compose smoke test (health, headers, 429, 413)
+.github/dependabot.yml     weekly updates for actions, Docker images, npm and Maven
 scripts/pay-race.sh   manual double-pay check against a running stack
 ```
 
@@ -139,7 +142,7 @@ their own `app.jwt.secret` in `IntegrationTest`; never add a default secret back
 
 **Docker is required for integration tests.** `IntegrationTest` uses
 `@Testcontainers(disabledWithoutDocker = true)`: without Docker those tests are **skipped, not failed**,
-and Maven still reports success. If `docker` is not on PATH with Docker Desktop on macOS, it lives in
+and Maven still reports success (CI fails on any skipped test, but locally you must check). If `docker` is not on PATH with Docker Desktop on macOS, it lives in
 `/Applications/Docker.app/Contents/Resources/bin`; start Docker with `open -a Docker`.
 Always check the skipped count before reporting results:
 

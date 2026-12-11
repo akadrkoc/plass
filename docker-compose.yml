@@ -4,7 +4,12 @@ name: plass
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    restart: unless-stopped
+    # Fixed limits (documented in README). Postgres keeps its default capabilities (no cap_drop): its entrypoint needs chown/setuid to prepare the data directory.
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: plass
       POSTGRES_USER: plass
@@ -22,6 +27,15 @@ services:
 
   backend:
     build: ./backend
+    restart: unless-stopped
+    mem_limit: 1g
+    # Spring's graceful shutdown (default, 30s) lets in-flight requests such as a payment finish on SIGTERM;
+    # 40s leaves headroom before Docker sends SIGKILL.
+    stop_grace_period: 40s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       DB_URL: jdbc:postgresql://db:5432/plass
       DB_USERNAME: plass
@@ -40,6 +54,12 @@ services:
       context: ./frontend
       args:
         VITE_DEMO_MODE: ${VITE_DEMO_MODE:-false}
+    restart: unless-stopped
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       # Per-client-IP rate limits (nginx). Defaults match the image; see .env.example
       NGINX_RATE_API: ${NGINX_RATE_API:-120r/m}
@@ -51,9 +71,11 @@ services:
       NGINX_RATE_HOLD: ${NGINX_RATE_HOLD:-10r/m}
       NGINX_BURST_HOLD: ${NGINX_BURST_HOLD:-5}
     ports:
-      - "3000:80"
+      # nginx listens on 8080 inside the container (unprivileged image)
+      - "3000:8080"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   db-data:
