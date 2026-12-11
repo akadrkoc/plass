@@ -110,7 +110,8 @@ Breaking any of these is a release blocker. Each has a test; keep it green and n
    limits per IP). Unknown emails are throttled and hashed the same way (no account probing), and the
    login lookup must use exactly the throttle key (the normalised email), never a case-insensitive match.
 
-Concurrency proof lives in `BookingConcurrencyTest`, `BookingLimitsTest`, `LoginThrottleApiTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
+Concurrency proof lives in `BookingConcurrencyTest`, `DoubleCancelConcurrencyTest`, `BookingLimitsTest`,
+`BookingTimeBoundariesTest` (exact expiry and cutoff instants), `LoginThrottleApiTest`, `BookingExpiryJobTest`, `BookingRefundTest`,
 `LockTimeoutTest`, `RefundOutboxTest`, `RefundOutboxLockTimeoutTest`.
 
 ## Build and test commands
