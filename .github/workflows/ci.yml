@@ -5,36 +5,191 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege: jobs only read the repository.
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels the older run. Runs on main get a group of their own
+# (the run id), because GitHub also cancels a *pending* run that shares a group, even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   backend:
     name: Backend (build + tests)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
           cache: maven
+      # The tests run against the same postgres image the compose stack uses; keep the two pins identical.
+      - name: Check postgres pin matches docker-compose.yml
+        working-directory: .
+        run: |
+          pat='postgres:[0-9][0-9A-Za-z._-]*@sha256:[0-9a-f]{64}'
+          compose="$(grep -oE "image: $pat" docker-compose.yml | head -n1 | sed 's/^image: //' || true)"
+          tests="$(grep -oE "\"$pat\"" backend/src/test/java/com/plass/support/IntegrationTest.java | head -n1 | tr -d '"' || true)"
+          [ -n "$compose" ] || { echo "::error::No pinned postgres image (tag@sha256) found in docker-compose.yml"; exit 1; }
+          [ -n "$tests" ] || { echo "::error::No pinned postgres image (tag@sha256) found in IntegrationTest.java"; exit 1; }
+          if [ "$compose" != "$tests" ]; then
+            echo "::error::postgres pin differs: docker-compose.yml has $compose, IntegrationTest.java has $tests. Update both together."
+            exit 1
+          fi
+          echo "postgres pin OK: $compose"
       # Testcontainers starts PostgreSQL in Docker, which GitHub runners provide.
       - run: ./mvnw -B verify
+      # The integration tests are skipped (not failed) when Docker is missing, and Maven still reports
+      # success. Fail here if nothing ran or anything was skipped.
+      - name: Fail on skipped or missing tests
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+          import xml.etree.ElementTree as ET
+          files = glob.glob("target/surefire-reports/TEST-*.xml") + glob.glob("target/failsafe-reports/TEST-*.xml")
+          tests = skipped = 0
+          for f in files:
+              suite = ET.parse(f).getroot()
+              tests += int(suite.get("tests", 0))
+              skipped += int(suite.get("skipped", 0))
+          print(f"report files: {len(files)}, tests: {tests}, skipped: {skipped}")
+          if tests == 0:
+              sys.exit("No tests ran")
+          if skipped > 0:
+              sys.exit(f"{skipped} test(s) were skipped; every test must run in CI")
+          PY
 
   frontend:
     name: Frontend (lint + type check + build)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  images:
+    name: Images (compose stack smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT: plass-ci
+      FRONTEND_URL: http://127.0.0.1:3000
+      BACKEND_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Throwaway secrets for this run only; masked so they never show up in logs.
+      - name: Create throwaway environment
+        run: |
+          JWT_SECRET="$(openssl rand -base64 48)"
+          DB_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$JWT_SECRET"
+          echo "::add-mask::$DB_PASSWORD"
+          umask 077
+          {
+            echo "JWT_SECRET=$JWT_SECRET"
+            echo "DB_PASSWORD=$DB_PASSWORD"
+            echo "SEED_DEMO_DATA=true"
+          } > "$RUNNER_TEMP/ci.env"
+          echo "ENV_FILE=$RUNNER_TEMP/ci.env" >> "$GITHUB_ENV"
+
+      - name: Build and start the stack
+        run: docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" up --build -d --wait --wait-timeout 240
+
+      - name: Check headers, caching and proxying
+        run: |
+          set -euo pipefail
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+
+          # --- SPA entry point
+          curl -sS -D h.txt -o body.html "$FRONTEND_URL/"
+          head -n1 h.txt | grep -q ' 200' || fail "/ is not 200"
+          grep -q 'id="root"' body.html || fail "/ does not contain the React root"
+          grep -qi '^cache-control: no-cache' h.txt || fail "index.html is not no-cache"
+          grep -i '^content-security-policy:' h.txt | grep -q "script-src 'self'" || fail "missing CSP script-src 'self'"
+          [ "$(grep -ci '^x-frame-options:' h.txt)" = 1 ] || fail "X-Frame-Options must appear exactly once"
+          grep -qi '^x-content-type-options: nosniff' h.txt || fail "missing nosniff"
+
+          # --- one hashed asset
+          asset="$(grep -o '/assets/[^"]*\.js' body.html | head -n1 || true)"
+          [ -n "$asset" ] || fail "no /assets js referenced from index.html"
+          curl -sS -D h.txt -o /dev/null "$FRONTEND_URL$asset"
+          head -n1 h.txt | grep -q ' 200' || fail "$asset is not 200"
+          grep -qi '^cache-control: public, max-age=31536000, immutable' h.txt || fail "$asset is not immutable"
+          [ "$(grep -ci '^cache-control:' h.txt)" = 1 ] || fail "Cache-Control must appear exactly once"
+
+          # --- sanity check: an unknown SPA path gets the strict SPA policy, not the Swagger one
+          # (try_files serves index.html for it, so this does not exercise the CSP map regex itself)
+          curl -sS -D h.txt -o /dev/null "$FRONTEND_URL/swagger-uiX"
+          csp="$(grep -i '^content-security-policy:' h.txt || true)"
+          echo "$csp" | grep -q "style-src 'self';" || fail "/swagger-uiX CSP is not the strict one"
+          echo "$csp" | grep -q "unsafe-inline" && fail "/swagger-uiX CSP allows unsafe-inline"
+
+          # --- proxy to the backend
+          [ "$(curl -sS -o /dev/null -w '%{http_code}' "$FRONTEND_URL/api/events")" = 200 ] || fail "/api/events is not 200"
+          curl -sS -D h.txt -o /dev/null "$FRONTEND_URL/swagger-ui/index.html"
+          head -n1 h.txt | grep -q ' 200' || fail "swagger-ui is not 200"
+          grep -i '^content-security-policy:' h.txt | grep -q "style-src 'self' 'unsafe-inline'" || fail "swagger CSP missing"
+          curl -sS "$BACKEND_URL/actuator/health" | grep -q '"status":"UP"' || fail "backend health is not UP"
+
+      - name: Check rate limit and body size limit
+        run: |
+          set -euo pipefail
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+
+          # The register limit is 5 requests per minute with a burst of 2: requests after the 3rd are refused; we check the last.
+          code=""
+          for i in 1 2 3 4 5 6; do
+            code="$(curl -sS -D h.txt -o body.json -w '%{http_code}' -X POST \
+              -H 'Content-Type: application/json' -d '{}' "$FRONTEND_URL/api/auth/register")"
+          done
+          [ "$code" = 429 ] || fail "6th register call returned $code, expected 429"
+          grep -qi '^content-type: application/problem+json' h.txt || fail "429 is not problem+json"
+          grep -qi '^retry-after: 60' h.txt || fail "429 has no Retry-After: 60"
+          grep -q '"code":"RATE_LIMITED"' body.json || fail "429 body has no RATE_LIMITED code"
+          grep -qi '^content-security-policy:' h.txt || fail "429 has no CSP"
+
+          # 100 KB body: refused by nginx (limit 64k) before reaching the backend.
+          head -c 102400 /dev/zero | tr '\0' 'a' > big.txt
+          code="$(curl -sS -D h.txt -o body.json -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' --data-binary @big.txt "$FRONTEND_URL/api/auth/login")"
+          [ "$code" = 413 ] || fail "100KB login returned $code, expected 413"
+          grep -qi '^content-type: application/problem+json' h.txt || fail "413 is not problem+json"
+          grep -q '"code":"PAYLOAD_TOO_LARGE"' body.json || fail "413 body has no PAYLOAD_TOO_LARGE code"
+
+      - name: Check containers run as non-root
+        run: |
+          set -euo pipefail
+          [ "$(docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" exec -T frontend id -u)" = 101 ] || { echo "frontend must run as uid 101" >&2; exit 1; }
+          [ "$(docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" exec -T backend id -u)" = 1001 ] || { echo "backend must run as uid 1001" >&2; exit 1; }
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" logs --no-color --tail 200
+
+      - name: Tear down
+        if: always() && env.ENV_FILE != ''
+        run: docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" down -v

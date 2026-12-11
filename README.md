@@ -79,7 +79,7 @@ docker compose up --build
 
 `docker compose` refuses to start while `JWT_SECRET` or `DB_PASSWORD` is empty, so there is no built-in
 default secret. Then open **http://localhost:3000**. The database and API ports are bound to
-`127.0.0.1` only.
+`127.0.0.1` only (the frontend is on port 3000).
 
 **Upgrading from an older checkout?** An existing `db-data` volume was seeded under the old default, so it
 already contains the demo accounts, and setting `SEED_DEMO_DATA=false` does not delete them. Run
@@ -130,6 +130,32 @@ and the matching `NGINX_BURST_*` variables; all are optional (see `.env.example`
 The backend adds its own limits: 5 failed logins per account in 15 minutes gives `429 LOGIN_THROTTLED`, and a
 user can have 3 active holds and 6 seats per event, otherwise `409`. The per-account login throttle can be used to
 keep a known account temporarily locked; this is an accepted trade-off.
+
+### Deployment and security notes
+
+- **Frontend container.** nginx runs as uid 101 (`nginxinc/nginx-unprivileged`) and listens on **8080 inside
+  the container**; compose publishes it as `3000:8080`. Put your TLS terminator or load balancer in front and
+  point it at that port. The backend runs as uid 1001. Both drop all Linux capabilities and set
+  `no-new-privileges`; the database also sets `no-new-privileges` but keeps its default capabilities (its entrypoint needs them).
+- **Security headers** (`frontend/security-headers.conf`, on every response including errors): a
+  Content-Security-Policy, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`,
+  `Permissions-Policy`, `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`. The CSP
+  depends on the path: the app allows only its own scripts and styles (no inline code, no third-party origins);
+  Swagger UI additionally allows inline styles; `/api/` allows nothing. Request bodies are limited to 64 KB
+  (`413 PAYLOAD_TOO_LARGE`).
+- **HSTS and HTTPS redirects belong to the TLS terminator**, not to this nginx (it only sees plain HTTP). Send
+  `Strict-Transport-Security: max-age=31536000; includeSubDomains` there once HTTPS works for every subdomain.
+- **JWT in localStorage (accepted risk).** The frontend keeps the login token in `localStorage`, so a script
+  injection (XSS) could read it. The strict CSP above is the mitigation. Moving the token to an `HttpOnly`
+  cookie (with CSRF protection) would remove the risk and is future work.
+- **Health checks.** db: `pg_isready`; backend: `/actuator/health`; frontend: `/healthz` (nginx itself).
+  Compose starts backend after db is healthy and frontend after backend is healthy.
+- **Resources.** Fixed memory limits: db 512 MB, backend 1 GB (JVM uses at most 65% as heap and exits on
+  out-of-memory so `restart: unless-stopped` replaces it), frontend 128 MB. Raise them in `docker-compose.yml`
+  for a bigger machine. The backend gets 40 s to stop: Spring Boot's default graceful shutdown drains in-flight
+  requests for up to 30 s (`server.shutdown=graceful`, `spring.lifecycle.timeout-per-shutdown-phase=30s`).
+- **Images** are pinned by tag and digest, and Dependabot proposes weekly updates (Actions, Docker, compose,
+  npm, Maven). CI also builds the stack and smoke-tests headers, rate limits and the non-root users.
 
 ## Tests
 

@@ -14,14 +14,22 @@ Application config (`application.yml`) and Java/TS code belong to backend-engine
 if a change needs them (e.g. making a property required), describe the exact change instead.
 
 ## Current setup
-- `docker-compose.yml`: `db` (postgres:17-alpine, healthcheck `pg_isready`, port 5432 published, volume
-  `db-data`), `backend` (built from `backend/`, waits for a healthy db, env `DB_*`, `JWT_SECRET` with a
-  fallback default, `SEED_DEMO_DATA: "true"`, port 8080), `frontend` (nginx on 3000 → 80, proxies
-  `/api`, `/swagger-ui`, `/v3/api-docs` to `backend:8080`).
-- `backend/Dockerfile`: maven build stage (`-DskipTests`) → `eclipse-temurin:21-jre`, non-root uid 1001.
-- Actuator exposes `health,info`; `/actuator/health` is public.
-- CI (`.github/workflows/ci.yml`): backend `./mvnw -B verify` (Testcontainers on the runner), frontend
-  `npm ci`, `npm run lint`, `npm run build`. Node 22, Temurin 21.
+- `docker-compose.yml`: `db` (postgres 17 alpine, pinned digest, `pg_isready`, loopback-only port, volume
+  `db-data`), `backend` (waits for a healthy db, required `JWT_SECRET`/`DB_PASSWORD`, optional
+  `SEED_DEMO_DATA`, loopback-only :8080, image HEALTHCHECK on `/actuator/health`), `frontend`
+  (`nginxinc/nginx-unprivileged`, uid 101, `3000:8080`, waits for a healthy backend, HEALTHCHECK on
+  `/healthz`). All: `restart: unless-stopped`, memory limits (db 512m, backend 1g, frontend 128m);
+  backend and frontend: `cap_drop: [ALL]`, `no-new-privileges`.
+- `frontend/default.conf.template` (envsubst limited to `NGINX_(RATE|BURST)_`): per-IP rate limits (429
+  problem+json), forwarded-header overwrites, CSP by path via `map $uri $plass_csp`, security headers in
+  `frontend/security-headers.conf` (included at server level and in every location with its own
+  `add_header`), `index.html` no-cache, `/assets/` immutable, gzip, `client_max_body_size 64k` (413).
+- `backend/Dockerfile`: temurin JDK build stage with `./mvnw` and BuildKit cache mounts → temurin JRE,
+  uid 1001, `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. Base images pinned by tag + digest.
+- Actuator exposes `health,info`; `/actuator/health` is public. Graceful shutdown is the Boot default.
+- CI: `permissions: contents: read`, SHA-pinned actions, concurrency, timeouts; backend `./mvnw -B verify`
+  then a check that fails on any skipped test; frontend `npm ci`, lint, build (Node 26); `images` job runs
+  a compose smoke test. `.github/dependabot.yml` keeps actions, images, npm and Maven current.
 
 ## Principles
 - **Secure defaults:** no real secrets in the repo. Dev-only defaults must be obviously dev-only, and a
