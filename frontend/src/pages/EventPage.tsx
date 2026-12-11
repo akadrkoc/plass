@@ -25,6 +25,7 @@ export function EventPage() {
   const [selected, setSelected] = useState<Set<number>>(() => restoreSelection(eventId))
   const [notice, setNotice] = useState<string | null>(null)
   const [reserving, setReserving] = useState(false)
+  const [ticketsLink, setTicketsLink] = useState(false)
 
   // The saved selection (see restoreSelection) is only meant to survive one trip to the login page.
   useEffect(() => sessionStorage.removeItem(PENDING_KEY), [])
@@ -72,6 +73,7 @@ export function EventPage() {
 
   function toggle(seat: Seat) {
     setNotice(null)
+    setTicketsLink(false)
     const next = new Set(chosenIds)
     if (next.has(seat.id)) {
       next.delete(seat.id)
@@ -92,6 +94,7 @@ export function EventPage() {
     }
     setReserving(true)
     setNotice(null)
+    setTicketsLink(false)
     try {
       const booking = await api.bookings.hold(eventId, [...chosenIds])
       navigate(`/checkout/${booking.id}`)
@@ -101,6 +104,7 @@ export function EventPage() {
         seats.reload()
       } else {
         setNotice(errorText(error, t.event.reserveFailed))
+        setTicketsLink(error instanceof ApiError && error.code === 'HOLD_LIMIT_REACHED')
       }
       setReserving(false)
     }
@@ -199,6 +203,14 @@ export function EventPage() {
           {notice && (
             <p role="alert" className="mt-4 rounded-lg bg-brass/25 px-3 py-2 text-sm text-white">
               {notice}
+              {ticketsLink && (
+                <>
+                  {' '}
+                  <Link to="/tickets" className="font-semibold underline">
+                    {t.event.myTicketsLink}
+                  </Link>
+                </>
+              )}
             </p>
           )}
 

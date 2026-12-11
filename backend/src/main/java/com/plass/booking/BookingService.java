@@ -33,7 +33,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.util.Assert;
 
 /**
- * Global lock order: event, then booking, then seat. Event cancel and holds start at the event row;
+ * Global lock order: event, then user, then booking, then seat. Event cancel and holds start at the event row;
+ * a hold also takes the user row (FOR NO KEY UPDATE NOWAIT) before any booking;
  * pay, expiry and user cancel start at the booking (FOR UPDATE) and never lock the event. Lock waits are
  * bounded by app.db.lock-timeout and surface as 409 TRY_AGAIN.
  * <p>
@@ -91,15 +92,32 @@ public class BookingService {
         // either sees this booking or makes this hold see CANCELLED. Must be the first DB statement.
         Event event = eventRepository.findByIdForShare(request.eventId())
                 .orElseThrow(() -> ApiException.notFound("Event", request.eventId()));
-        // Read the clock only after the lock: a hold that waited must use the current time.
+        // One hold request per user at a time, so the limit counts below cannot be raced by two parallel
+        // holds. NOWAIT: a second concurrent request fails at once (409 TRY_AGAIN). The result is ignored:
+        // the user is authenticated, this is only a lock. Event before user keeps the global lock order.
+        userRepository.lockForHold(userId);
+        // Read the clock only after the locks: a hold that waited must use the current time.
         Instant now = Instant.now(clock);
         if (!event.isOpenForBooking(now)) {
             throw ApiException.conflict("EVENT_CLOSED", "This event is no longer open for booking");
         }
 
+        if (bookingRepository.countActiveHoldsOnOtherEvents(userId, event.getId(), now)
+                >= properties.maxActiveHoldsPerUser()) {
+            throw new HoldLimitReachedException(properties.maxActiveHoldsPerUser());
+        }
+
         // A user keeps at most one active hold per event: a new selection replaces the previous one.
-        bookingRepository.findByUserIdAndEventIdAndStatus(userId, event.getId(), BookingStatus.PENDING)
+        // Locked (ordered by id) so a payment in flight on the old hold finishes first; if it confirms,
+        // the seat count below sees those seats.
+        bookingRepository.findPendingByUserAndEventForUpdate(userId, event.getId())
                 .forEach(previous -> previous.cancel(now));
+
+        long confirmedSeats = bookingRepository.countConfirmedSeats(userId, event.getId());
+        if (confirmedSeats + seatIds.size() > properties.maxSeatsPerUserPerEvent()) {
+            throw new SeatLimitReachedException(properties.maxSeatsPerUserPerEvent(),
+                    (int) Math.max(0, properties.maxSeatsPerUserPerEvent() - confirmedSeats));
+        }
 
         List<Seat> seats = new ArrayList<>(seatRepository.findByEventIdAndIdIn(event.getId(), seatIds));
         seats.sort(Comparator.comparing(Seat::getRowLabel).thenComparingInt(Seat::getSeatNumber));

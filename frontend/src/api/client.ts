@@ -22,6 +22,9 @@ export class ApiError extends Error {
   /** The constraint that failed per field, e.g. { email: 'Email' }; used to translate field errors. */
   readonly fieldErrorCodes: Record<string, string>
   readonly seats: string[]
+  /** Numeric problem properties of the limit errors (HOLD_LIMIT_REACHED, SEAT_LIMIT_REACHED); undefined if absent. */
+  readonly limit?: number
+  readonly remaining?: number
 
   constructor(status: number, message: string, body?: Record<string, unknown>) {
     super(message)
@@ -30,6 +33,8 @@ export class ApiError extends Error {
     this.fieldErrors = (body?.errors as Record<string, string>) ?? {}
     this.fieldErrorCodes = (body?.errorCodes as Record<string, string>) ?? {}
     this.seats = (body?.seats as string[]) ?? []
+    this.limit = typeof body?.limit === 'number' ? body.limit : undefined
+    this.remaining = typeof body?.remaining === 'number' ? body.remaining : undefined
   }
 }
 

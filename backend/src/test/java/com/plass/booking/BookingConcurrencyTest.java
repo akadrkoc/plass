@@ -9,9 +9,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
+import com.jayway.jsonpath.JsonPath;
 import com.plass.admin.AdminService;
 import com.plass.common.ApiException;
 import com.plass.event.Event;
@@ -23,8 +25,12 @@ import com.plass.user.User;
 import org.junit.jupiter.api.Test;
 import org.postgresql.util.PSQLException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,6 +41,7 @@ import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
  * The key guarantees of the system: a seat can never be sold twice, even when many people
@@ -62,6 +69,9 @@ class BookingConcurrencyTest extends IntegrationTest {
 
     @Autowired
     private DataSource dataSource;
+
+    @Autowired
+    private MockMvc mvc;
 
     @Test
     void onlyOneOfManySimultaneousRequestsGetsTheSeat() throws Exception {
@@ -471,6 +481,196 @@ class BookingConcurrencyTest extends IntegrationTest {
 
         assertThat(result).isEqualTo("HOLD_EXPIRED");
         verify(paymentGateway, never()).charge(any(), any());
+    }
+
+    // ---- per-user hold limits: races ----
+
+    /**
+     * Two parallel holds of one user on one event used to both pass the "replace my previous hold" step
+     * (neither saw the other's uncommitted hold) and leave two PENDING holds. The user lock serialises them:
+     * losers get 409 TRY_AGAIN at once, never SEATS_UNAVAILABLE or a 500.
+     */
+    @Test
+    void parallelHoldsOfOneUserOnOneEventLeaveExactlyOnePendingHold() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        List<String> labels = List.of("A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "C1", "C2");
+        List<Callable<String>> tasks = new ArrayList<>();
+        for (String label : labels) {
+            tasks.add(() -> holdViaApi(user, event, label));
+        }
+
+        List<String> results = runAtTheSameTime(tasks);
+
+        assertThat(jdbc.queryForObject("select count(*) from bookings where user_id = ? and event_id = ? and status = 'PENDING'",
+                Integer.class, user.getId(), event.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from seats where event_id = ? and status = 'HELD'",
+                Integer.class, event.getId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from seats s join booking_items i on i.seat_id = s.id join bookings b on b.id = i.booking_id
+                where s.event_id = ? and s.status = 'HELD' and b.status = 'PENDING' and b.user_id = ?
+                """, Integer.class, event.getId(), user.getId())).isEqualTo(1);
+        assertThat(results).contains("CREATED").isSubsetOf("CREATED", "TRY_AGAIN");
+    }
+
+    @Test
+    void parallelHoldsOfOneUserOnDifferentEventsNeverExceedTheActiveHoldLimit() throws Exception {
+        User user = data.user();
+        for (int i = 0; i < 2; i++) {
+            Event event = data.upcomingEvent();
+            bookingService.holdSeats(user.getId(), new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1")));
+        }
+        List<Callable<String>> tasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            Event event = data.upcomingEvent();
+            tasks.add(() -> holdViaApi(user, event, "A1"));
+        }
+
+        List<String> results = runAtTheSameTime(tasks);
+
+        // The first request to lock the user takes the one free slot; every other one is refused.
+        assertThat(jdbc.queryForObject("select count(*) from bookings where user_id = ? and status = 'PENDING'",
+                Integer.class, user.getId())).isEqualTo(3);
+        assertThat(results).isSubsetOf("CREATED", "HOLD_LIMIT_REACHED", "TRY_AGAIN");
+        assertThat(results).filteredOn(result -> result.equals("CREATED")).hasSize(1);
+    }
+
+    /** The user lock is NOWAIT: while another hold of the same user is in flight, this one fails at once. */
+    @Test
+    void aSecondHoldOfTheSameUserFailsImmediatelyWhileAnotherIsInProgress() throws Exception {
+        User user = data.user();
+        Event first = data.upcomingEvent();
+        Event second = data.upcomingEvent();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean pausedOnce = new AtomicBoolean();
+        doAnswer(invocation -> {
+            if (pausedOnce.compareAndSet(false, true)) {
+                entered.countDown();
+                release.await();
+            }
+            return invocation.callRealMethod();
+        }).when(referenceGenerator).next();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        String firstResult;
+        String secondResult;
+        try {
+            Future<String> holding = pool.submit(() -> holdViaApi(user, first, "A1"));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).as("hold reached the reference generator").isTrue();
+
+            // Bounded wait much shorter than app.db.lock-timeout (30s): NOWAIT must not queue.
+            secondResult = pool.submit(() -> holdViaApi(user, second, "A1")).get(5, TimeUnit.SECONDS);
+            release.countDown();
+            firstResult = holding.get(30, TimeUnit.SECONDS);
+        }
+        finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(secondResult).isEqualTo("TRY_AGAIN");
+        assertThat(firstResult).isEqualTo("CREATED");
+        assertThat(data.seatsOf(second)).allMatch(seat -> seat.getStatus() == SeatStatus.AVAILABLE);
+    }
+
+    @Test
+    void twoParallelHoldsCannotPushConfirmedPlusHeldSeatsOverTheSeatLimit() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse confirmed = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1", "A2", "A3", "A4")));
+        bookingService.pay(user.getId(), confirmed.id());
+
+        List<String> results = runAtTheSameTime(List.of(
+                () -> holdViaApi(user, event, "B1", "B2"),
+                () -> holdViaApi(user, event, "B3", "B4")));
+
+        assertThat(jdbc.queryForObject("""
+                select count(*) from booking_items i join bookings b on b.id = i.booking_id
+                where b.user_id = ? and b.event_id = ? and b.status in ('CONFIRMED', 'PENDING')
+                """, Integer.class, user.getId(), event.getId())).isLessThanOrEqualTo(6);
+        assertThat(results).contains("CREATED").isSubsetOf("CREATED", "TRY_AGAIN");
+    }
+
+    /**
+     * A new hold on the same event must wait for the payment of the user's previous hold (it locks that
+     * booking), not cancel a hold that is being paid. Afterwards the paid seats count towards the limit.
+     */
+    @Test
+    void aNewHoldWaitsForThePaymentOfThePreviousHoldAndThenCountsItsSeats() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        BookingResponse paying = bookingService.holdSeats(user.getId(),
+                new HoldSeatsRequest(event.getId(), data.seatIds(event, "A1", "A2", "A3", "A4")));
+        PausedCharge pause = pauseChargeOf(paying.reference());
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        String payResult;
+        String holdResult;
+        try {
+            Future<String> payment = pool.submit(() -> tryToPay(user, paying.id()));
+            assertThat(pause.entered.await(10, TimeUnit.SECONDS)).as("payment reached the gateway").isTrue();
+
+            Future<String> holding = pool.submit(() -> holdViaApi(user, event, "B1", "B2", "B3"));
+            DbLocks.awaitLockWaiters(jdbc, 1, DbLocks.BOOKINGS); // the hold waits for the booking being paid
+            pause.release.countDown();
+
+            payResult = payment.get(30, TimeUnit.SECONDS);
+            holdResult = holding.get(30, TimeUnit.SECONDS);
+        }
+        finally {
+            pause.release.countDown();
+            pool.shutdownNow();
+        }
+
+        assertThat(payResult).isEqualTo("PAID");
+        assertThat(holdResult).isEqualTo("SEAT_LIMIT_REACHED"); // 4 paid + 3 new > 6
+        assertThat(countBookings(event, "CONFIRMED")).isEqualTo(1);
+        assertThat(countBookings(event, "CANCELLED")).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from seats where event_id = ? and status = 'BOOKED'",
+                Integer.class, event.getId())).isEqualTo(4);
+        assertThat(invocations("charge")).isEqualTo(1);
+        assertThat(invocations("refund")).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from refund_requests where booking_id = ?",
+                Integer.class, paying.id())).isZero();
+    }
+
+    /**
+     * A raw FOR NO KEY UPDATE on the user's row (it does not block the booking insert's foreign-key check,
+     * so only the hold's own NOWAIT lock can run into it) is reported by the API as 409 TRY_AGAIN, at once.
+     */
+    @Test
+    void aHoldWhileTheUserRowIsLockedAnswersTryAgainAndHoldsNothing() throws Exception {
+        Event event = data.upcomingEvent();
+        User user = data.user();
+        String result;
+        try (DbLocks.HeldLock lock = DbLocks.holdRowLock(dataSource,
+                "select 1 from users where id = ? for no key update", user.getId())) {
+            result = holdViaApi(user, event, "A1");
+        }
+
+        assertThat(result).isEqualTo("TRY_AGAIN");
+        assertThat(data.seatsOf(event)).allMatch(seat -> seat.getStatus() == SeatStatus.AVAILABLE);
+        assertThat(holdViaApi(user, event, "A1")).isEqualTo("CREATED");
+    }
+
+    /** Result of POST /api/bookings: "CREATED" or the problem-detail code ("HTTP_<status>" if it has none). */
+    private String holdViaApi(User user, Event event, String... labels) throws Exception {
+        String seatIds = data.seatIds(event, labels).stream().map(String::valueOf)
+                .collect(java.util.stream.Collectors.joining(","));
+        MvcResult result = mvc.perform(post("/api/bookings")
+                .header(HttpHeaders.AUTHORIZATION, data.bearerToken(user))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"eventId\": %d, \"seatIds\": [%s]}".formatted(event.getId(), seatIds))).andReturn();
+        int status = result.getResponse().getStatus();
+        if (status == 201) {
+            return "CREATED";
+        }
+        try {
+            return JsonPath.read(result.getResponse().getContentAsString(), "$.code");
+        }
+        catch (RuntimeException ex) {
+            return "HTTP_" + status;
+        }
     }
 
     private String tryToCancel(User user, Long bookingId) {

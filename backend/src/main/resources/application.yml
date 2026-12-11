@@ -45,9 +45,16 @@ app:
     issuer: plass
   booking:
     hold-duration: 10m            # how long selected seats stay reserved before payment
-    max-seats-per-booking: 6
+    max-seats-per-booking: 6      # per request; static 400 TOO_MANY_SEATS
+    max-active-holds-per-user: 3  # pending holds on different events (one per event, a new one replaces the old)
+    max-seats-per-user-per-event: 6  # confirmed seats + the new hold, per user and event
     cancellation-cutoff: 24h      # confirmed tickets can be cancelled until 24h before the event
     expiry-check-interval-ms: 30000
+  auth:
+    login-throttle:
+      max-failures: 5             # failed logins per email within the window
+      window: 15m
+      max-tracked-emails: 100000  # memory bound for the in-memory counter map
   refund:
     # claim-lease must be far above the gateway's refund timeout, or two workers could refund the same row
     retry-interval-ms: 60000

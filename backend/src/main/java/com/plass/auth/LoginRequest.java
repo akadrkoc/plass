@@ -1,6 +1,7 @@
 package com.plass.auth;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
-public record LoginRequest(@NotBlank String email, @NotBlank String password) {
+public record LoginRequest(@NotBlank @Size(max = 255) String email, @NotBlank String password) {
 }
