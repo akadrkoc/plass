@@ -4,6 +4,9 @@
 # Build the jar with the Maven wrapper (the same Maven version CI uses)
 FROM eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1 AS build
 WORKDIR /app
+# mvnw downloads the pinned .zip distribution only when unzip exists; without it, it silently switches to
+# .tar.gz, whose checksum differs from the one pinned in maven-wrapper.properties, and validation fails.
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 COPY .mvn .mvn
 COPY mvnw pom.xml ./
 # Dependencies first: this layer is reused until pom.xml changes.
