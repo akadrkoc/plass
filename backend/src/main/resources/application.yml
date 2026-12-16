@@ -49,6 +49,9 @@ app:
     max-active-holds-per-user: 3  # pending holds on different events (one per event, a new one replaces the old)
     max-seats-per-user-per-event: 6  # confirmed seats + the new hold, per user and event
     cancellation-cutoff: 24h      # confirmed tickets can be cancelled until 24h before the event
+    # An overdue hold keeps its seats HELD (and holdSeats treats them as taken) until the next sweep, so
+    # a released seat can take up to this long to become bookable again. pay() still rejects an overdue
+    # hold at once (HOLD_EXPIRED), so only the seat release is delayed, never a late payment.
     expiry-check-interval-ms: 30000
   auth:
     login-throttle:

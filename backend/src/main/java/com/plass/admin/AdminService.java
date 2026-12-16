@@ -8,13 +8,14 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.plass.booking.BookingRepository;
 import com.plass.booking.BookingService;
 import com.plass.booking.BookingStatus;
 import com.plass.booking.EventRevenue;
-import com.plass.booking.SaleLine;
+import com.plass.booking.DailySalesRow;
 import com.plass.common.ApiException;
 import com.plass.common.PageResponse;
 import com.plass.event.CreateEventRequest;
@@ -100,15 +101,17 @@ public class AdminService {
         LocalDate today = LocalDate.ofInstant(now, REPORT_ZONE);
         LocalDate firstDay = today.minusDays(CHART_DAYS - 1);
 
-        Map<LocalDate, List<SaleLine>> salesByDay = bookingRepository
-                .findSaleLinesSince(firstDay.atStartOfDay(REPORT_ZONE).toInstant()).stream()
-                .collect(Collectors.groupingBy(line -> LocalDate.ofInstant(line.confirmedAt(), REPORT_ZONE)));
+        // One grouped query; days without sales are missing from it and zero-filled below.
+        Map<LocalDate, DailySalesRow> salesByDay = bookingRepository
+                .salesPerDaySince(firstDay.atStartOfDay(REPORT_ZONE).toInstant(), REPORT_ZONE.getId()).stream()
+                .collect(Collectors.toMap(DailySalesRow::getDay, Function.identity()));
 
         List<DashboardResponse.DailySales> daily = new ArrayList<>(CHART_DAYS);
         for (LocalDate day = firstDay; !day.isAfter(today); day = day.plusDays(1)) {
-            List<SaleLine> lines = salesByDay.getOrDefault(day, List.of());
-            BigDecimal revenue = lines.stream().map(SaleLine::price).reduce(BigDecimal.ZERO, BigDecimal::add);
-            daily.add(new DashboardResponse.DailySales(day, lines.size(), revenue));
+            DailySalesRow row = salesByDay.get(day);
+            daily.add(row == null
+                    ? new DashboardResponse.DailySales(day, 0, BigDecimal.ZERO)
+                    : new DashboardResponse.DailySales(day, row.getTickets(), row.getRevenue()));
         }
 
         List<DashboardResponse.RecentBooking> recent = bookingRepository

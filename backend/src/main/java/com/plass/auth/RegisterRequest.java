@@ -10,6 +10,7 @@ public record RegisterRequest(
         @NotBlank @Email @Size(max = 255) String email,
         @NotBlank
         @Size(min = 8, max = 72, message = "must be 8-72 characters")
+        @MaxUtf8Bytes(72)
         @Pattern(regexp = "^(?=.*[A-Za-z])(?=.*\\d).+$", message = "must contain at least one letter and one digit")
         String password) {
 }

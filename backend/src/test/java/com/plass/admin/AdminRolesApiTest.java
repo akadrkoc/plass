@@ -76,6 +76,26 @@ class AdminRolesApiTest extends IntegrationTest {
     }
 
     @Test
+    void theRefusalsOnEveryAdminRouteAreProblemJsonWithAStableCode() throws Exception {
+        String user = data.bearerToken(data.user());
+        List<String> failures = new ArrayList<>();
+        for (Route route : adminRoutes()) {
+            var anonymous = mvc.perform(request(route)).andReturn().getResponse();
+            if (!anonymous.getContentAsString().contains("\"code\":\"UNAUTHORIZED\"")
+                    || !String.valueOf(anonymous.getContentType()).startsWith("application/problem+json")
+                    || !String.valueOf(anonymous.getHeader(HttpHeaders.WWW_AUTHENTICATE)).startsWith("Bearer")) {
+                failures.add(route + " (401) -> " + anonymous.getContentType() + " " + anonymous.getContentAsString());
+            }
+            var forbidden = mvc.perform(request(route).header(HttpHeaders.AUTHORIZATION, user)).andReturn().getResponse();
+            if (!forbidden.getContentAsString().contains("\"code\":\"FORBIDDEN\"")
+                    || !String.valueOf(forbidden.getContentType()).startsWith("application/problem+json")) {
+                failures.add(route + " (403) -> " + forbidden.getContentType() + " " + forbidden.getContentAsString());
+            }
+        }
+        assertThat(failures).as("admin routes whose refusal is not a coded problem+json").isEmpty();
+    }
+
+    @Test
     void anAdminPassesTheRoleCheckOnEveryAdminRoute() throws Exception {
         String admin = data.bearerToken(data.admin());
         List<String> failures = new ArrayList<>();
