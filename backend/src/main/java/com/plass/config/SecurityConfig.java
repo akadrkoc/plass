@@ -1,14 +1,18 @@
 package com.plass.config;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -19,7 +23,11 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
+import org.springframework.security.oauth2.server.resource.web.access.BearerTokenAccessDeniedHandler;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
 
 /**
  * Stateless JWT security.
@@ -44,8 +52,60 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health", "/actuator/health/**", "/error").permitAll()
                 .anyRequest().authenticated())
             .oauth2ResourceServer(oauth2 -> oauth2
+                .authenticationEntryPoint(problemEntryPoint())
+                .accessDeniedHandler(problemAccessDeniedHandler())
                 .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
         return http.build();
+    }
+
+    /**
+     * Bearer's status and WWW-Authenticate header, plus a problem+json body with a stable code. The status
+     * is whatever Bearer chose (401, or 400 for an invalid_request such as two bearer tokens), not forced.
+     */
+    static AuthenticationEntryPoint problemEntryPoint() {
+        BearerTokenAuthenticationEntryPoint bearer = new BearerTokenAuthenticationEntryPoint();
+        return (request, response, ex) -> {
+            bearer.commence(request, response, ex);
+            writeProblem(response, "Authentication is required.");
+        };
+    }
+
+    static AccessDeniedHandler problemAccessDeniedHandler() {
+        BearerTokenAccessDeniedHandler bearer = new BearerTokenAccessDeniedHandler();
+        return (request, response, ex) -> {
+            bearer.handle(request, response, ex);
+            writeProblem(response, "You do not have access to this resource.");
+        };
+    }
+
+    /**
+     * Writes the problem with the status the delegate already set on the response. Fixed strings only (no
+     * exception text), so hand-built JSON is safe and needs no mapper.
+     */
+    private static void writeProblem(HttpServletResponse response, String defaultDetail) throws IOException {
+        if (response.isCommitted()) {
+            return;
+        }
+        HttpStatus status = HttpStatus.resolve(response.getStatus());
+        if (status == null) {
+            status = HttpStatus.UNAUTHORIZED;
+        }
+        String code;
+        String detail = defaultDetail;
+        switch (status) {
+            case UNAUTHORIZED -> code = "UNAUTHORIZED";
+            case FORBIDDEN -> code = "FORBIDDEN";
+            case BAD_REQUEST -> {
+                code = "BAD_REQUEST";
+                detail = "The request is malformed.";
+            }
+            default -> code = status.is4xxClientError() ? "BAD_REQUEST" : "INTERNAL_ERROR";
+        }
+        response.setStatus(status.value());
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.getWriter().write("{\"type\":\"about:blank\",\"title\":\"" + status.getReasonPhrase()
+                + "\",\"status\":" + status.value() + ",\"detail\":\"" + detail + "\",\"code\":\"" + code + "\"}");
     }
 
     @Bean

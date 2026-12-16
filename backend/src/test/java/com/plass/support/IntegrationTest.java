@@ -50,9 +50,11 @@ public abstract class IntegrationTest {
     private static final String JWT_SECRET = randomSecret();
 
     // Must match the postgres image pinned in docker-compose.yml.
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(DockerImageName
+    public static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(DockerImageName
             .parse("postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67")
-            .asCompatibleSubstituteFor("postgres"));
+            .asCompatibleSubstituteFor("postgres"))
+            // About ten cached Spring contexts, each with its own pool: stay well under the connection limit.
+            .withCommand("postgres", "-c", "fsync=off", "-c", "max_connections=300");
 
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
@@ -61,6 +63,9 @@ public abstract class IntegrationTest {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
+        // Pools start with one connection and grow on demand (maximum-pool-size is left alone: concurrency
+        // tests need parallel connections), so idle cached contexts hold almost nothing.
+        registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
     }
 
     private static String randomSecret() {

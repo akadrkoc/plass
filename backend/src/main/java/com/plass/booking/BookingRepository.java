@@ -102,12 +102,20 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             """)
     List<EventRevenue> revenueByEventIds(@Param("eventIds") Collection<Long> eventIds);
 
-    @Query("""
-            select new com.plass.booking.SaleLine(b.confirmedAt, i.price)
-            from BookingItem i join i.booking b
-            where b.status = com.plass.booking.BookingStatus.CONFIRMED and b.confirmedAt >= :from
-            """)
-    List<SaleLine> findSaleLinesSince(@Param("from") Instant from);
+    /**
+     * Tickets and revenue per calendar day in {@code zone}, for confirmed bookings since {@code from}.
+     * confirmed_at is timestamptz, so {@code at time zone} converts it to the local wall-clock time.
+     * Days without sales are absent; the caller fills them in.
+     */
+    @Query(value = """
+            select cast(timezone(:zone, b.confirmed_at) as date) as day,
+                   count(i.id) as tickets,
+                   sum(i.price) as revenue
+            from booking_items i join bookings b on b.id = i.booking_id
+            where b.status = 'CONFIRMED' and b.confirmed_at >= :from
+            group by 1
+            """, nativeQuery = true)
+    List<DailySalesRow> salesPerDaySince(@Param("from") Instant from, @Param("zone") String zone);
 
     @EntityGraph(attributePaths = {"user", "event"})
     List<Booking> findTop8ByStatusOrderByConfirmedAtDesc(BookingStatus status);

@@ -94,6 +94,8 @@ function fieldMessage(t: Messages, field: string, code: string | undefined) {
       return t.fieldErrors.email
     case 'Size':
       return field === 'password' ? t.fieldErrors.passwordLength : t.fieldErrors.tooLong
+    case 'MaxUtf8Bytes':
+      return field === 'password' ? t.fieldErrors.passwordBytes : t.fieldErrors.tooLong
     case 'Pattern':
       return field === 'password' ? t.fieldErrors.passwordPattern : undefined
     case 'Future':
