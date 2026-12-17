@@ -158,35 +158,62 @@
     bottom: 10px;
   }
 
-  /* Seats on the seat map. Colour = price tier, fill = state. */
+  /* Seats on the seat map. Colour = price tier, fill = state. Colour is never the only cue:
+     tier also changes the border (VIP double ring, Premium dashed, Standard solid) and state has
+     its own pattern. The size comes from --seat-size, which SeatMap derives from the container
+     width (cqw) and the seats per row (--cols), never below 1.5rem so seats stay tappable. */
+  .seat-scroll {
+    container-type: inline-size;
+  }
   .seat {
     --tier: var(--color-slate);
-    width: 1.65rem;
-    height: 1.6rem;
+    --seat-size: 1.65rem;
+    --ring: #fff;
+    width: var(--seat-size);
+    height: var(--seat-size);
     border-radius: 6px 6px 9px 9px;
     border: 2px solid var(--tier);
     background: var(--color-card);
-    color: var(--tier);
-    font-size: 0.64rem;
+    color: var(--color-ink);
+    font-size: clamp(0.75rem, calc(var(--seat-size) * 0.42), 0.9rem);
     font-weight: 700;
     line-height: 1;
+    padding: 0;
     transition: background-color 90ms, transform 90ms;
+  }
+  /* 5.5rem is the width of everything in a row that is not a seat: two row labels (2 x 1.5rem),
+     the aisle (1rem), the map's side padding (2 x 0.5rem) and one extra 0.25rem gap (a row of n
+     seats has n + 1 gaps, n of them counted in the "- 0.25rem" per seat) = 5.25rem, plus 0.25rem
+     of margin against sub-pixel rounding. Change both together if the row layout changes. */
+  .seat-grid .seat {
+    --seat-size: clamp(1.5rem, calc((100cqw - 5.5rem) / var(--cols) - 0.25rem), 2.25rem);
   }
   .seat[data-tier="VIP"] {
     --tier: var(--color-brass);
+    box-shadow:
+      inset 0 0 0 1.5px var(--ring),
+      inset 0 0 0 3px var(--tier);
   }
   .seat[data-tier="PREMIUM"] {
     --tier: var(--color-teal);
+    border-style: dashed;
   }
-  .seat:not(:disabled):hover {
+  .seat:not([aria-disabled="true"]):hover {
     background: color-mix(in srgb, var(--tier) 16%, white);
   }
   .seat[aria-pressed="true"],
   .seat[data-selected="true"] {
+    --ring: var(--color-curtain);
     background: var(--color-curtain);
     border-color: var(--color-curtain);
     color: #fff;
     transform: translateY(-2px);
+  }
+  .seat[data-tier="VIP"][aria-pressed="true"],
+  .seat[data-tier="VIP"][data-selected="true"] {
+    box-shadow:
+      inset 0 0 0 1.5px var(--color-curtain),
+      inset 0 0 0 3px #fff;
   }
   .seat[aria-pressed="true"]:hover {
     background: var(--color-curtain-dark);
@@ -202,6 +229,16 @@
     border-color: var(--color-taken);
     color: transparent;
     cursor: not-allowed;
+  }
+  .seat[data-status="BOOKED"],
+  .seat[data-status="HELD"] {
+    box-shadow: none;
+  }
+  .seat:focus-visible {
+    outline: 3px solid var(--color-ink);
+    outline-offset: 2px;
+    z-index: 1;
+    position: relative;
   }
 
   /* Printed ticket: main part + tear-off stub with notches on the fold. */

@@ -42,6 +42,17 @@ export function useApi<T>(key: string, load: () => Promise<T>) {
   return { ...state, reload, setData }
 }
 
+/** Current time, refreshed every `ms`; `elapsed` is the time since the component first rendered. */
+export function useTicker(ms: number) {
+  const [start] = useState(Date.now)
+  const [now, setNow] = useState(start)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), ms)
+    return () => window.clearInterval(timer)
+  }, [ms])
+  return { now, elapsed: now - start }
+}
+
 /** The time the component first rendered; stable across re-renders. */
 export function useNow() {
   const [now] = useState(Date.now)

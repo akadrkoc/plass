@@ -7,9 +7,9 @@ import { useAuth } from '../auth/AuthContext'
 import { ApiErrorNotice, ErrorNotice, PageLoader } from '../components/Feedback'
 import { SeatLegend, SeatMap } from '../components/SeatMap'
 import { useI18n } from '../i18n/I18nContext'
+import { useBookingRules } from '../lib/bookingRules'
 import { useApi } from '../lib/useApi'
 
-const MAX_SEATS = 6
 const REFRESH_MS = 10_000
 const PENDING_KEY = 'plass.pendingSelection'
 
@@ -18,6 +18,8 @@ export function EventPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const { t, f, errorText } = useI18n()
+  const rules = useBookingRules()
+  const maxSeats = Math.min(rules.maxSeatsPerBooking, rules.maxSeatsPerUserPerEvent)
 
   const event = useApi(`event:${eventId}`, () => api.events.get(eventId))
   const seats = useApi(`seats:${eventId}`, () => api.events.seats(eventId))
@@ -31,10 +33,32 @@ export function EventPage() {
   useEffect(() => sessionStorage.removeItem(PENDING_KEY), [])
 
   // Keep the map fresh so seats other people take show up without a reload.
+  // Polling pauses while the tab is hidden and refreshes at once when it is shown again.
   const reloadSeats = seats.reload
   useEffect(() => {
-    const timer = window.setInterval(reloadSeats, REFRESH_MS)
-    return () => window.clearInterval(timer)
+    let timer: number | undefined
+    const stop = () => {
+      window.clearInterval(timer)
+      timer = undefined
+    }
+    const start = () => {
+      stop()
+      timer = window.setInterval(reloadSeats, REFRESH_MS)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        reloadSeats()
+        start()
+      } else {
+        stop()
+      }
+    }
+    if (document.visibilityState === 'visible') start()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [reloadSeats])
 
   // Drop picked seats that are no longer available, so one that is freed later does not silently
@@ -68,6 +92,8 @@ export function EventPage() {
   const chosen = (seats.data ?? []).filter((seat) => selected.has(seat.id) && seat.status === 'AVAILABLE')
   const lost = (seats.data ?? []).filter((seat) => lostIds.has(seat.id) && seat.status !== 'AVAILABLE')
   const chosenIds = new Set(chosen.map((seat) => seat.id))
+  // The rules can arrive after a selection was restored; never drop seats silently, block Reserve instead.
+  const overLimit = chosen.length > maxSeats
   const total = chosen.reduce((sum, seat) => sum + prices[seat.tier], 0)
   const available = seats.data ? seats.data.filter((seat) => seat.status === 'AVAILABLE').length : show.availableSeats
 
@@ -77,8 +103,8 @@ export function EventPage() {
     const next = new Set(chosenIds)
     if (next.has(seat.id)) {
       next.delete(seat.id)
-    } else if (next.size >= MAX_SEATS) {
-      setNotice(t.event.maxSeats(MAX_SEATS))
+    } else if (next.size >= maxSeats) {
+      setNotice(t.event.maxSeats(maxSeats))
       return
     } else {
       next.add(seat.id)
@@ -111,7 +137,7 @@ export function EventPage() {
   }
 
   return (
-    <article className={`space-y-8 ${chosen.length > 0 ? 'pb-20 lg:pb-0' : ''}`}>
+    <article className={`space-y-8 ${chosen.length > 0 ? 'pb-20 xl:pb-0' : ''}`}>
       <Link to="/" className="text-sm font-semibold text-ink-soft hover:text-ink hover:underline">
         {t.event.allEvents}
       </Link>
@@ -130,14 +156,21 @@ export function EventPage() {
 
       {show.status === 'CANCELLED' && <ErrorNotice message={t.event.cancelled} />}
 
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start">
-        <section aria-labelledby="seats-title" className="rounded-3xl border border-line bg-card p-5 sm:p-8">
+      {/* The summary sits beside the map only from xl: a 24-seat row needs more room than a narrower column gives. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-8 xl:grid-cols-[minmax(0,1fr)_16rem] xl:items-start">
+        <section aria-labelledby="seats-title" className="rounded-3xl border border-line bg-card p-5 sm:p-8 xl:p-6">
           <div className="mb-6 flex flex-wrap items-baseline justify-between gap-2">
             <h2 id="seats-title" className="text-3xl font-bold">
               {t.event.chooseSeats}
             </h2>
             <p className="text-sm text-ink-soft">{t.event.available(available, show.totalSeats)}</p>
           </div>
+          {seats.data && seats.error && (
+            // A background refresh failed: keep the last map, but say it may be stale. Clears on the next success.
+            <div className="mb-4">
+              <ErrorNotice message={t.event.refreshFailed} onRetry={seats.reload} />
+            </div>
+          )}
           {seats.data ? (
             <SeatMap
               seats={seats.data}
@@ -156,14 +189,14 @@ export function EventPage() {
           </div>
         </section>
 
-        <aside aria-labelledby="summary-title" className="rounded-3xl bg-ink p-6 text-white lg:sticky lg:top-24">
+        <aside aria-labelledby="summary-title" className="rounded-3xl bg-ink p-6 text-white xl:sticky xl:top-24">
           <h2 id="summary-title" className="text-3xl font-bold">
             {t.event.yourSeats}
           </h2>
           {!show.bookable ? (
             <p className="mt-3 text-white/75">{t.event.closed}</p>
           ) : chosen.length === 0 ? (
-            <p className="mt-3 text-white/75">{t.event.empty(MAX_SEATS)}</p>
+            <p className="mt-3 text-white/75">{t.event.empty(maxSeats)}</p>
           ) : (
             <ul className="mt-4 divide-y divide-white/15">
               {chosen.map((seat) => (
@@ -195,6 +228,11 @@ export function EventPage() {
             </div>
           )}
 
+          {overLimit && (
+            <p role="alert" className="mt-4 rounded-lg bg-brass/25 px-3 py-2 text-sm text-white">
+              {t.event.maxSeats(maxSeats)}
+            </p>
+          )}
           {lost.length > 0 && !notice && (
             <p role="alert" className="mt-4 rounded-lg bg-brass/25 px-3 py-2 text-sm text-white">
               {t.event.lostSeats(t.common.joinList(lost.map(label)), lost.length)}
@@ -217,7 +255,7 @@ export function EventPage() {
           <button
             type="button"
             className="btn btn-light mt-5 w-full"
-            disabled={chosen.length === 0 || reserving || !show.bookable}
+            disabled={chosen.length === 0 || reserving || !show.bookable || overLimit}
             onClick={reserve}
           >
             {reserving
@@ -226,19 +264,19 @@ export function EventPage() {
                 ? t.event.reserveSeats
                 : t.event.reserveCount(chosen.length)}
           </button>
-          <p className="mt-3 text-sm text-white/65">{user ? t.event.holdNote : t.event.loginNote}</p>
+          <p className="mt-3 text-sm text-white/65">{user ? t.event.holdNote(t.common.duration(rules.holdDurationSeconds)) : t.event.loginNote}</p>
         </aside>
       </div>
 
       {/* On small screens the summary sits below the map, so keep the total and the button in reach. */}
       {chosen.length > 0 && show.bookable && (
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-white/15 bg-ink px-5 py-3 text-white lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-white/15 bg-ink px-5 py-3 text-white xl:hidden">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
             <div>
               <p className="text-sm text-white/70">{t.common.seatCount(chosen.length)}</p>
               <p className="font-display text-2xl font-bold leading-none">{f.money(total)}</p>
             </div>
-            <button type="button" className="btn btn-light" disabled={reserving} onClick={reserve}>
+            <button type="button" className="btn btn-light" disabled={reserving || overLimit} onClick={reserve}>
               {reserving ? t.event.reserving : t.event.reserve}
             </button>
           </div>

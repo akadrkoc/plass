@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router'
 import { api } from '../../api/endpoints'
 import type { EventCategory } from '../../api/types'
 import { ApiErrorNotice, ErrorNotice, PageLoader } from '../../components/Feedback'
+import { osloLocalToInstant } from '../../i18n/format'
 import { useI18n } from '../../i18n/I18nContext'
 import { useApi } from '../../lib/useApi'
 import { Field } from '../AuthPages'
@@ -31,17 +32,24 @@ export function AdminNewEventPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    setBusy(true)
     setErrors({})
     setError(null)
+    // datetime-local has no zone: read it as Oslo time, like everywhere else in the app.
+    const converted = form.startsAt ? osloLocalToInstant(form.startsAt) : { instant: '' }
+    if ('error' in converted) {
+      setErrors({ startsAt: converted.error === 'gap' ? t.admin.startsAtGap : t.admin.startsAtInvalid })
+      setError(t.admin.fixFields)
+      return
+    }
+    const startsAt = converted.instant
+    setBusy(true)
     try {
       await api.admin.createEvent({
         title: form.title,
         description: form.description,
         category: form.category,
         venueId: Number(form.venueId),
-        // datetime-local has no zone: interpret it as the organiser's local time.
-        startsAt: form.startsAt ? new Date(form.startsAt).toISOString() : '',
+        startsAt,
         vipPrice: Number(form.vipPrice),
         premiumPrice: Number(form.premiumPrice),
         standardPrice: Number(form.standardPrice),
@@ -103,7 +111,7 @@ export function AdminNewEventPage() {
                 ))}
               </select>
             </Field>
-            <Field label={t.admin.dateTime} id="startsAt" error={errors.startsAt}>
+            <Field label={t.admin.dateTime} id="startsAt" error={errors.startsAt} hint={t.admin.osloTimeHint}>
               <input
                 id="startsAt"
                 type="datetime-local"

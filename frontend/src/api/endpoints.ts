@@ -8,6 +8,7 @@ import type {
   Dashboard,
   EventCategory,
   EventDetail,
+  BookingRules,
   EventFilters,
   EventSummary,
   Page,
@@ -43,6 +44,7 @@ export const api = {
   events: {
     search: (params: EventQuery) => http.get<Page<EventSummary>>(`/events${query({ ...params })}`),
     filters: () => http.get<EventFilters>('/events/filters'),
+    bookingRules: () => http.get<BookingRules>('/events/booking-rules'),
     get: (id: number) => http.get<EventDetail>(`/events/${id}`),
     seats: (id: number) => http.get<Seat[]>(`/events/${id}/seats`),
   },
