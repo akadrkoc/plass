@@ -2,6 +2,8 @@ package com.plass.event;
 
 import java.util.List;
 
+import com.plass.booking.BookingProperties;
+import com.plass.booking.BookingRulesResponse;
 import com.plass.common.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -17,9 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class EventController {
 
     private final EventService eventService;
+    private final BookingProperties bookingProperties;
 
-    public EventController(EventService eventService) {
+    public EventController(EventService eventService, BookingProperties bookingProperties) {
         this.eventService = eventService;
+        this.bookingProperties = bookingProperties;
     }
 
     @GetMapping
@@ -37,6 +41,12 @@ public class EventController {
     @Operation(summary = "Cities and categories to filter by")
     public EventFiltersResponse filters() {
         return eventService.getFilters();
+    }
+
+    @GetMapping("/booking-rules")
+    @Operation(summary = "Booking limits (seats, hold time, cancellation cutoff)")
+    public BookingRulesResponse bookingRules() {
+        return BookingRulesResponse.from(bookingProperties);
     }
 
     @GetMapping("/{id}")

@@ -7,6 +7,7 @@ import { useCountdown } from '../components/Countdown'
 import { ApiErrorNotice, PageLoader } from '../components/Feedback'
 import { TicketStub } from '../components/TicketStub'
 import { useI18n } from '../i18n/I18nContext'
+import { useBookingRules } from '../lib/bookingRules'
 import { useApi } from '../lib/useApi'
 
 export function CheckoutPage() {
@@ -261,11 +262,14 @@ function Confirmed({ booking }: { booking: Booking }) {
 
 function Closed({ booking }: { booking: Booking }) {
   const { t } = useI18n()
+  const rules = useBookingRules()
   const expired = booking.status === 'EXPIRED'
   return (
     <div className="mx-auto max-w-xl py-12 text-center">
       <h1 className="text-5xl font-extrabold">{expired ? t.checkout.releasedTitle : t.checkout.cancelledTitle}</h1>
-      <p className="mt-3 text-ink-soft">{expired ? t.checkout.releasedBody : t.checkout.cancelledBody}</p>
+      <p className="mt-3 text-ink-soft">{expired
+          ? t.checkout.releasedBody(t.common.duration(rules.holdDurationSeconds))
+          : t.checkout.cancelledBody}</p>
       <Link to={`/events/${booking.event.id}`} className="btn btn-primary mt-8">
         {t.checkout.chooseAgain}
       </Link>

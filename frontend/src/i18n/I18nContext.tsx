@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ApiError } from '../api/client'
+import { currentBookingRules } from '../lib/bookingRules'
 import { createFormatters, type Formatters } from './format'
 import { messages, type Messages } from './messages'
 
@@ -51,6 +52,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const errorText = (error: unknown, fallback?: string) => {
       if (!(error instanceof ApiError)) return fallback ?? t.errors.generic
       if (error.code === 'SEATS_UNAVAILABLE') return t.errors.SEATS_UNAVAILABLE(t.common.joinList(error.seats))
+      if (error.code === 'NOT_CANCELLABLE')
+        return t.errors.NOT_CANCELLABLE(t.common.duration(currentBookingRules().cancellationCutoffSeconds))
       if (error.code === 'HOLD_LIMIT_REACHED') return t.errors.HOLD_LIMIT_REACHED(error.limit)
       if (error.code === 'SEAT_LIMIT_REACHED') return t.errors.SEAT_LIMIT_REACHED(error.limit, error.remaining)
       if (error.code === 'NETWORK') return t.errors.network

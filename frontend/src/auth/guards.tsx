@@ -18,9 +18,14 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 
 export function RequireAdmin({ children }: { children: ReactNode }) {
   const { user, restoring, restoreFailed } = useAuth()
+  const location = useLocation()
   if (restoring) return <PageLoader />
   if (!user && restoreFailed) return null // Layout shows the retry notice
-  if (!user) return <Navigate to="/login?next=%2Fadmin" replace />
+  if (!user) {
+    // Same as RequireAuth: keep the deep link; the login page validates `next` before using it.
+    const next = encodeURIComponent(location.pathname + location.search)
+    return <Navigate to={`/login?next=${next}`} replace />
+  }
   if (user.role !== 'ADMIN') return <Navigate to="/" replace />
   return children
 }

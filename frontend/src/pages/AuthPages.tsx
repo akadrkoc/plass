@@ -17,7 +17,14 @@ const DEMO_ACCOUNTS = DEMO_MODE
 function useNextPath() {
   const [params] = useSearchParams()
   const next = params.get('next')
-  return next && next.startsWith('/') && !next.startsWith('//') && !next.includes('\\') ? next : '/'
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return '/'
+  // Tabs and other control characters are dropped by browsers, so "/\t/evil.com" would become "//evil.com".
+  if ([...next].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) return '/'
+  try {
+    return new URL(next, window.location.origin).origin === window.location.origin ? next : '/'
+  } catch {
+    return '/'
+  }
 }
 
 export function LoginPage() {

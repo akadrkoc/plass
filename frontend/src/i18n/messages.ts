@@ -33,6 +33,15 @@ const en = {
     ticketCount: (n: number) => (n === 1 ? '1 ticket' : `${n} tickets`),
     seatName: (row: string, number: number) => `Row ${row}, seat ${number}`,
     joinList: (items: string[]) => new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(items),
+    /** Whole hours when the length is a multiple of an hour, otherwise minutes. */
+    duration: (seconds: number) => {
+      if (seconds >= 3600 && seconds % 3600 === 0) {
+        const hours = seconds / 3600
+        return hours === 1 ? '1 hour' : `${hours} hours`
+      }
+      const minutes = Math.max(1, Math.round(seconds / 60))
+      return minutes === 1 ? '1 minute' : `${minutes} minutes`
+    },
   },
   layout: {
     skipToContent: 'Skip to content',
@@ -78,10 +87,11 @@ const en = {
   seatMap: {
     stage: 'Stage',
     label: 'Seat map',
-    taken: 'taken',
     yourSeats: 'Your seats',
     beingBooked: 'Being booked',
     sold: 'Sold',
+    heldByOthers: 'held by someone else',
+    soldSeat: 'sold',
   },
   event: {
     allEvents: 'All events',
@@ -89,6 +99,7 @@ const en = {
     chooseSeats: 'Choose your seats',
     available: (available: number, total: number) => `${available} of ${total} seats available`,
     loadingSeatMap: 'Loading seat map',
+    refreshFailed: "Couldn't refresh the seats. What you see may be out of date.",
     yourSeats: 'Your seats',
     closed: 'Booking is closed for this event.',
     empty: (max: number) => `Tap seats on the map to add them. You can book up to ${max} at once.`,
@@ -104,7 +115,7 @@ const en = {
     reserveSeats: 'Reserve seats',
     reserveCount: (n: number) => `Reserve ${n === 1 ? '1 seat' : `${n} seats`}`,
     reserve: 'Reserve',
-    holdNote: 'We hold your seats for 10 minutes while you pay.',
+    holdNote: (duration: string) => `We hold your seats for ${duration} while you pay.`,
     loginNote: "You'll log in first. Your selection is kept.",
   },
   checkout: {
@@ -131,7 +142,8 @@ const en = {
     findAnother: 'Find another event',
     releasedTitle: 'Your seats were released',
     cancelledTitle: 'This booking was cancelled',
-    releasedBody: 'The 10-minute hold ran out before payment, so the seats went back on sale. They may still be free.',
+    releasedBody: (duration: string) =>
+      `Your seats were held for ${duration}, and that time ran out before payment, so the seats went back on sale. They may still be free.`,
     cancelledBody: 'The seats are back on sale.',
     chooseAgain: 'Choose seats again',
   },
@@ -244,6 +256,9 @@ const en = {
     description: 'Description',
     category: 'Category',
     dateTime: 'Date and time',
+    osloTimeHint: 'Oslo time (Norwegian time)',
+    startsAtInvalid: 'Enter a valid date and time.',
+    startsAtGap: 'This time does not exist in Oslo because the clocks go forward then. Choose another time.',
     venue: 'Venue',
     venueHint: (capacity: number, rows: number, perRow: number) => `${capacity} seats in ${rows} rows of ${perRow}`,
     chooseVenue: 'Choose a venue',
@@ -276,7 +291,8 @@ const en = {
     HOLD_EXPIRED: 'Your seat reservation has expired. Please select your seats again.',
     BOOKING_NOT_PENDING: 'This booking is not waiting for payment.',
     INVALID_SEATS: 'Some of the selected seats do not belong to this event.',
-    NOT_CANCELLABLE: 'This booking can no longer be cancelled. Tickets can be cancelled until 24 hours before the event.',
+    NOT_CANCELLABLE: (cutoff: string) =>
+      `This booking can no longer be cancelled. Tickets can be cancelled until ${cutoff} before the event.`,
     NOT_FOUND: "We couldn't find what you were looking for.",
     PAYMENT_FAILED: 'The payment was declined. Please try again.',
     TOO_MANY_SEATS: 'You have selected too many seats for one booking.',
@@ -285,6 +301,8 @@ const en = {
     SEATS_UNAVAILABLE: (labels: string) => `Sorry, these seats were just taken: ${labels}`,
     VALIDATION_FAILED: 'Some fields are invalid.',
     RATE_LIMITED: 'Too many requests. Please wait a moment and try again.',
+    TOO_MANY_REQUESTS: 'Too many requests. Please wait a moment and try again.',
+    SERVICE_UNAVAILABLE: 'The service is temporarily unavailable. Please try again in a moment.',
     UNAUTHORIZED: 'Please log in to continue.',
     FORBIDDEN: 'You do not have permission to do that.',
     MALFORMED_REQUEST: 'The request could not be understood. Please try again.',
@@ -354,6 +372,15 @@ const nb: Messages = {
     ticketCount: (n) => (n === 1 ? '1 billett' : `${n} billetter`),
     seatName: (row, number) => `Rad ${row}, sete ${number}`,
     joinList: (items) => new Intl.ListFormat('nb-NO', { type: 'conjunction' }).format(items),
+    /** Whole hours when the length is a multiple of an hour, otherwise minutes. */
+    duration: (seconds) => {
+      if (seconds >= 3600 && seconds % 3600 === 0) {
+        const hours = seconds / 3600
+        return hours === 1 ? '1 time' : `${hours} timer`
+      }
+      const minutes = Math.max(1, Math.round(seconds / 60))
+      return minutes === 1 ? '1 minutt' : `${minutes} minutter`
+    },
   },
   layout: {
     skipToContent: 'Hopp til innhold',
@@ -399,10 +426,11 @@ const nb: Messages = {
   seatMap: {
     stage: 'Scene',
     label: 'Setekart',
-    taken: 'opptatt',
     yourSeats: 'Dine seter',
     beingBooked: 'Under bestilling',
     sold: 'Solgt',
+    heldByOthers: 'reservert av noen andre',
+    soldSeat: 'solgt',
   },
   event: {
     allEvents: 'Alle arrangementer',
@@ -410,6 +438,7 @@ const nb: Messages = {
     chooseSeats: 'Velg seter',
     available: (available, total) => `${available} av ${total} seter ledige`,
     loadingSeatMap: 'Laster setekart',
+    refreshFailed: 'Kunne ikke oppdatere setene. Det du ser, kan være utdatert.',
     yourSeats: 'Dine seter',
     closed: 'Bestilling er stengt for dette arrangementet.',
     empty: (max) => `Trykk på seter i kartet for å legge dem til. Du kan bestille opptil ${max} om gangen.`,
@@ -423,7 +452,7 @@ const nb: Messages = {
     reserveSeats: 'Reserver seter',
     reserveCount: (n) => `Reserver ${n === 1 ? '1 sete' : `${n} seter`}`,
     reserve: 'Reserver',
-    holdNote: 'Vi holder av setene dine i 10 minutter mens du betaler.',
+    holdNote: (duration) => `Vi holder av setene dine i ${duration} mens du betaler.`,
     loginNote: 'Du logger inn først. Valget ditt blir tatt vare på.',
   },
   checkout: {
@@ -450,7 +479,8 @@ const nb: Messages = {
     findAnother: 'Finn et annet arrangement',
     releasedTitle: 'Setene dine ble frigitt',
     cancelledTitle: 'Denne bestillingen ble kansellert',
-    releasedBody: 'De 10 minuttene gikk ut før betalingen, så setene ble lagt ut for salg igjen. De kan fortsatt være ledige.',
+    releasedBody: (duration) =>
+      `Reservasjonstiden på ${duration} gikk ut før betalingen, så setene ble lagt ut for salg igjen. De kan fortsatt være ledige.`,
     cancelledBody: 'Setene er lagt ut for salg igjen.',
     chooseAgain: 'Velg seter på nytt',
   },
@@ -563,6 +593,9 @@ const nb: Messages = {
     description: 'Beskrivelse',
     category: 'Kategori',
     dateTime: 'Dato og klokkeslett',
+    osloTimeHint: 'Norsk tid (Oslo)',
+    startsAtInvalid: 'Skriv inn en gyldig dato og et gyldig klokkeslett.',
+    startsAtGap: 'Dette klokkeslettet finnes ikke i Norge, fordi klokken stilles frem da. Velg et annet tidspunkt.',
     venue: 'Spillested',
     venueHint: (capacity, rows, perRow) => `${capacity} seter i ${rows} rader med ${perRow}`,
     chooseVenue: 'Velg et spillested',
@@ -594,7 +627,8 @@ const nb: Messages = {
     HOLD_EXPIRED: 'Reservasjonen din har utløpt. Velg setene dine på nytt.',
     BOOKING_NOT_PENDING: 'Denne bestillingen venter ikke på betaling.',
     INVALID_SEATS: 'Noen av de valgte setene hører ikke til dette arrangementet.',
-    NOT_CANCELLABLE: 'Denne bestillingen kan ikke lenger kanselleres. Billetter kan kanselleres frem til 24 timer før arrangementet.',
+    NOT_CANCELLABLE: (cutoff) =>
+      `Denne bestillingen kan ikke lenger kanselleres. Billetter kan kanselleres frem til ${cutoff} før arrangementet.`,
     NOT_FOUND: 'Vi fant ikke det du lette etter.',
     PAYMENT_FAILED: 'Betalingen ble avvist. Prøv igjen.',
     TOO_MANY_SEATS: 'Du har valgt for mange seter for én bestilling.',
@@ -603,6 +637,8 @@ const nb: Messages = {
     SEATS_UNAVAILABLE: (labels) => `Beklager, disse setene ble nettopp tatt: ${labels}`,
     VALIDATION_FAILED: 'Noen felt er ugyldige.',
     RATE_LIMITED: 'For mange forespørsler. Vent litt og prøv igjen.',
+    TOO_MANY_REQUESTS: 'For mange forespørsler. Vent litt og prøv igjen.',
+    SERVICE_UNAVAILABLE: 'Tjenesten er midlertidig utilgjengelig. Prøv igjen om litt.',
     UNAUTHORIZED: 'Logg inn for å fortsette.',
     FORBIDDEN: 'Du har ikke tilgang til å gjøre dette.',
     MALFORMED_REQUEST: 'Forespørselen kunne ikke forstås. Prøv igjen.',

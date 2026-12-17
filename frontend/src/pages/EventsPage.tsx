@@ -40,6 +40,7 @@ export function EventsPage() {
           <SearchForm key={q} initial={q} onSearch={(text) => update('q', text || undefined)} />
         </div>
 
+        {filters.error && <ApiErrorNotice error={filters.error} onRetry={filters.reload} />}
         <div className="flex flex-wrap gap-x-8 gap-y-3">
           <FilterGroup
             label={t.events.city}
@@ -74,6 +75,7 @@ export function EventsPage() {
 function ComingUp() {
   const { t, f } = useI18n()
   const highlights = useApi('highlights', () => api.events.search({ size: 3 }))
+  if (highlights.error && !highlights.data) return <ApiErrorNotice error={highlights.error} onRetry={highlights.reload} />
   if (highlights.data?.content.length === 0) return null
 
   return (
@@ -147,14 +149,18 @@ function Programme({ q, city, category, onClear }: ProgrammeProps) {
   const [extra, setExtra] = useState<EventSummary[]>([])
   const [nextPage, setNextPage] = useState(1)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<unknown>(null)
   const filtersActive = Boolean(q || city || category)
 
   async function loadMore() {
     setLoadingMore(true)
+    setLoadMoreError(null)
     try {
       const page = await api.events.search({ q, city, category, size: PAGE_SIZE, page: nextPage })
       setExtra((items) => [...items, ...page.content])
       setNextPage((n) => n + 1)
+    } catch (error) {
+      setLoadMoreError(error)
     } finally {
       setLoadingMore(false)
     }
@@ -190,10 +196,14 @@ function Programme({ q, city, category, onClear }: ProgrammeProps) {
         ))}
       </ul>
       {events.length < total && (
-        <div className="text-center">
-          <button type="button" className="btn btn-quiet" onClick={loadMore} disabled={loadingMore}>
-            {loadingMore ? t.common.loading : t.events.showMore}
-          </button>
+        <div className="space-y-4 text-center">
+          {loadMoreError !== null ? (
+            <ApiErrorNotice error={loadMoreError} onRetry={loadMore} />
+          ) : (
+            <button type="button" className="btn btn-quiet" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore ? t.common.loading : t.events.showMore}
+            </button>
+          )}
         </div>
       )}
     </>

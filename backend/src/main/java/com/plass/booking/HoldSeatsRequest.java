@@ -8,5 +8,6 @@ import jakarta.validation.constraints.Size;
 
 public record HoldSeatsRequest(
         @NotNull Long eventId,
-        @NotEmpty @Size(max = 20) List<@NotNull Long> seatIds) {
+        // Only bounds the payload; the real limit is app.booking.max-seats-per-booking (TOO_MANY_SEATS).
+        @NotEmpty @Size(max = 100) List<@NotNull Long> seatIds) {
 }

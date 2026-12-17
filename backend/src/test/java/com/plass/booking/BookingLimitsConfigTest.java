@@ -14,14 +14,18 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** The limits come from app.booking.*, not from constants: here they are 1 hold and 2 seats per event. */
+/** The limits come from app.booking.*, not from constants: here every value differs from the application.yml default (6 seats per booking, 24h cutoff, 10m hold). */
 @TestPropertySource(properties = {
         "app.booking.max-active-holds-per-user=1",
-        "app.booking.max-seats-per-user-per-event=2"
+        "app.booking.max-seats-per-user-per-event=2",
+        "app.booking.max-seats-per-booking=9",
+        "app.booking.hold-duration=15m",
+        "app.booking.cancellation-cutoff=36h"
 })
 class BookingLimitsConfigTest extends IntegrationTest {
 
@@ -35,6 +39,18 @@ class BookingLimitsConfigTest extends IntegrationTest {
     void thePropertiesAreBound() {
         assertThat(properties.maxActiveHoldsPerUser()).isEqualTo(1);
         assertThat(properties.maxSeatsPerUserPerEvent()).isEqualTo(2);
+        assertThat(properties.maxSeatsPerBooking()).isEqualTo(9);
+        assertThat(properties.cancellationCutoff()).isEqualTo(java.time.Duration.ofHours(36));
+    }
+
+    @Test
+    void bookingRulesEndpointReflectsTheConfiguration() throws Exception {
+        mvc.perform(get("/api/events/booking-rules"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.maxSeatsPerBooking").value(9))
+                .andExpect(jsonPath("$.maxSeatsPerUserPerEvent").value(2))
+                .andExpect(jsonPath("$.holdDurationSeconds").value(900))
+                .andExpect(jsonPath("$.cancellationCutoffSeconds").value(129600));
     }
 
     @Test

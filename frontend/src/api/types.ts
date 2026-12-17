@@ -83,6 +83,14 @@ export interface EventFilters {
   categories: EventCategory[]
 }
 
+/** Public limits from GET /events/booking-rules; durations are in seconds. */
+export interface BookingRules {
+  maxSeatsPerBooking: number
+  maxSeatsPerUserPerEvent: number
+  holdDurationSeconds: number
+  cancellationCutoffSeconds: number
+}
+
 export interface Booking {
   id: number
   reference: string
