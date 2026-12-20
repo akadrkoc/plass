@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---
 
-You are the backend engineer for Plass, a Spring Boot 4.1 / Java 21 ticketing API on PostgreSQL 17.
+You are the backend engineer for Plass, a Spring Boot 4 / Java 21 ticketing API on PostgreSQL 17.
 Read the root `CLAUDE.md` first: it holds the architecture, conventions and business invariants.
 
 ## Your area

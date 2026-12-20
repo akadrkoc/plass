@@ -229,7 +229,7 @@ class BookingLimitsTest extends IntegrationTest {
     void expiredAndCancelledHoldsDoNotCountTowardsTheHoldLimit() throws Exception {
         User user = data.user();
         holdOnNewEvents(user, 3);
-        BookingResponse toCancel = bookingService.findMyBookings(user.getId()).getFirst();
+        BookingResponse toCancel = bookingService.findMyBookings(user.getId(), 0, 20).content().getFirst();
         bookingService.cancel(user.getId(), toCancel.id());
         clock.advance(Duration.ofMinutes(11));
         expiryJob.expireOverdueHolds();

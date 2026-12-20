@@ -23,7 +23,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Organiser endpoints. Protected by hasRole("ADMIN") in SecurityConfig. */
+/** Organiser endpoints. Protected in SecurityConfig by AdminAuthorizationManager (ADMIN role in the token and in the database, re-checked per request). */
 @RestController
 @RequestMapping("/api/admin")
 @Tag(name = "Admin", description = "Organiser tools (ADMIN role)")

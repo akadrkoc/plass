@@ -40,7 +40,7 @@ class BookingFlowTest extends IntegrationTest {
         assertThat(paid.status()).isEqualTo(BookingStatus.CONFIRMED);
         assertThat(statusOf(event, "A1")).isEqualTo(SeatStatus.BOOKED);
         assertThat(statusOf(event, "C2")).isEqualTo(SeatStatus.BOOKED);
-        assertThat(bookingService.findMyBookings(user.getId())).extracting(BookingResponse::reference)
+        assertThat(bookingService.findMyBookings(user.getId(), 0, 20).content()).extracting(BookingResponse::reference)
                 .containsExactly(held.reference());
     }
 

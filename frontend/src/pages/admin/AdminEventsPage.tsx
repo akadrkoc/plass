@@ -10,15 +10,42 @@ import { useApi, useNow } from '../../lib/useApi'
 export function AdminEventsPage() {
   const { t } = useI18n()
   const events = useApi('admin-events', () => api.admin.events())
+  // Pages after the first are appended here; the first page stays owned by useApi.
+  const [extra, setExtra] = useState<AdminEvent[]>([])
+  const [nextPage, setNextPage] = useState(1)
+  const [totalPages, setTotalPages] = useState<number | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<unknown>(null)
+
+  async function loadMore() {
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    try {
+      const next = await api.admin.events(nextPage)
+      setExtra((items) => [...items, ...next.content])
+      setTotalPages(next.totalPages)
+      setNextPage((n) => n + 1)
+    } catch (error) {
+      setLoadMoreError(error)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   if (events.loading && !events.data) return <PageLoader />
   if (events.error) return <ApiErrorNotice error={events.error} onRetry={events.reload} />
   const page = events.data
   if (!page) return null
 
+  // An event added meanwhile can shift pages, so the same event may arrive twice: keep the first copy.
+  const seen = new Set(page.content.map((e) => e.id))
+  const all = [...page.content, ...extra.filter((e) => !seen.has(e.id))]
+  const hasMore = nextPage < (totalPages ?? page.totalPages)
+
   function replace(updated: AdminEvent) {
-    if (!page) return
-    events.setData({ ...page, content: page.content.map((e) => (e.id === updated.id ? updated : e)) })
+    const swap = (list: AdminEvent[]) => list.map((e) => (e.id === updated.id ? updated : e))
+    events.setData((current) => (current ? { ...current, content: swap(current.content) } : current))
+    setExtra(swap)
   }
 
   return (
@@ -33,7 +60,7 @@ export function AdminEventsPage() {
         </Link>
       </div>
 
-      {page.content.length === 0 ? (
+      {all.length === 0 ? (
         <EmptyState title={t.admin.noEventsTitle}>
           <p>{t.admin.noEventsBody}</p>
         </EmptyState>
@@ -55,11 +82,23 @@ export function AdminEventsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {page.content.map((event) => (
-                <EventLine key={event.id} event={event} onChange={replace} onStale={events.reload} />
+              {all.map((event) => (
+                <EventLine key={event.id} event={event} onChange={replace} />
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {hasMore && (
+        <div className="space-y-4 text-center">
+          {loadMoreError !== null ? (
+            <ApiErrorNotice error={loadMoreError} onRetry={loadMore} />
+          ) : (
+            <button type="button" className="btn btn-quiet" onClick={loadMore} disabled={loadingMore} aria-busy={loadingMore}>
+              {loadingMore ? t.common.loading : t.admin.showMore}
+            </button>
+          )}
         </div>
       )}
     </section>
@@ -69,11 +108,9 @@ export function AdminEventsPage() {
 function EventLine({
   event,
   onChange,
-  onStale,
 }: {
   event: AdminEvent
   onChange: (event: AdminEvent) => void
-  onStale: () => void
 }) {
   const { t, f, errorText } = useI18n()
   const [confirming, setConfirming] = useState(false)
@@ -93,11 +130,13 @@ function EventLine({
       setConfirming(false)
     } catch (e) {
       setError(errorText(e, t.admin.cancelFailed))
-      // The row is out of date (someone else cancelled it, or it has started): refetch so it stops offering Cancel.
-      if (e instanceof ApiError && (e.code === 'EVENT_ALREADY_CANCELLED' || e.code === 'EVENT_ALREADY_STARTED')) {
+      // The row is out of date. Fix it locally instead of reloading, so appended pages and this error stay put.
+      if (e instanceof ApiError && e.code === 'EVENT_ALREADY_CANCELLED') {
         setConfirming(false)
-        if (e.code === 'EVENT_ALREADY_STARTED') setServerSaysStarted(true)
-        onStale()
+        onChange({ ...event, status: 'CANCELLED' })
+      } else if (e instanceof ApiError && e.code === 'EVENT_ALREADY_STARTED') {
+        setConfirming(false)
+        setServerSaysStarted(true)
       }
     } finally {
       setBusy(false)

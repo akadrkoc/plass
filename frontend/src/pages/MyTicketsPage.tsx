@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { api } from '../api/endpoints'
@@ -14,10 +14,28 @@ export function MyTicketsPage() {
   // How far the server's clock is from this device's, measured when the bookings arrive, so a wrong
   // device clock (or a Retry minutes later) does not skew expiry and cancellation checks.
   const [clockOffset, setClockOffset] = useState(0)
+  // Bumped whenever paging restarts, so a "show older" request started before that is dropped.
+  const generation = useRef(0)
+  // Pages after the first are appended here; the first page stays owned by useApi so Retry still works.
+  const [extra, setExtra] = useState<Booking[]>([])
+  const [nextPage, setNextPage] = useState(1)
+  const [totalPages, setTotalPages] = useState<number | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<unknown>(null)
+  // Bookings cancelled on this page stay visible (in history) even when the refetched first page no
+  // longer contains them. Deliberately not cleared when paging restarts.
+  const [pinned, setPinned] = useState<Booking[]>([])
   const bookings = useApi('my-bookings', () =>
-    api.bookings.mine().then((list) => {
-      if (list[0]) setClockOffset(Date.parse(list[0].serverTime) - Date.now())
-      return list
+    api.bookings.mine().then((page) => {
+      if (page.content[0]) setClockOffset(Date.parse(page.content[0].serverTime) - Date.now())
+      // Fresh first page: restart paging in the same step, so the list never shows a half-reset state.
+      generation.current++
+      setExtra([])
+      setNextPage(1)
+      setTotalPages(null)
+      setLoadingMore(false)
+      setLoadMoreError(null)
+      return page
     }),
   )
   // Re-evaluated every 30 s so finished shows and expired holds move on while the page stays open.
@@ -26,9 +44,36 @@ export function MyTicketsPage() {
   const rules = useBookingRules()
 
   if (bookings.loading && !bookings.data) return <PageLoader label={t.myTickets.loading} />
-  if (bookings.error) return <ApiErrorNotice error={bookings.error} onRetry={bookings.reload} />
+  if (bookings.error && !bookings.data) return <ApiErrorNotice error={bookings.error} onRetry={bookings.reload} />
 
-  const all = bookings.data ?? []
+  const first = bookings.data?.content ?? []
+  // A booking made meanwhile can shift pages, so the same booking may arrive twice: keep the first copy
+  // (fresh server data wins over a pinned cancel result).
+  const seen = new Set<Booking['id']>()
+  const all = [...first, ...extra, ...pinned].filter((b) => {
+    if (seen.has(b.id)) return false
+    seen.add(b.id)
+    return true
+  })
+  const hasMore = nextPage < (totalPages ?? bookings.data?.totalPages ?? 0)
+
+  async function loadMore() {
+    const started = generation.current
+    setLoadingMore(true)
+    setLoadMoreError(null)
+    try {
+      const page = await api.bookings.mine(nextPage)
+      if (started !== generation.current) return
+      if (page.content[0]) setClockOffset(Date.parse(page.content[0].serverTime) - Date.now())
+      setExtra((items) => [...items, ...page.content])
+      setTotalPages(page.totalPages)
+      setNextPage((n) => n + 1)
+    } catch (error) {
+      if (started === generation.current) setLoadMoreError(error)
+    } finally {
+      if (started === generation.current) setLoadingMore(false)
+    }
+  }
   const awaitingPayment = all.filter(
     (b) => b.status === 'PENDING' && new Date(b.expiresAt).getTime() > now,
   )
@@ -45,7 +90,15 @@ export function MyTicketsPage() {
   }
 
   function replace(updated: Booking) {
-    bookings.setData(all.map((b) => (b.id === updated.id ? updated : b)))
+    const swap = (list: Booking[]) => list.map((b) => (b.id === updated.id ? updated : b))
+    bookings.setData((current) => (current ? { ...current, content: swap(current.content) } : current))
+    setExtra(swap)
+    setPinned((list) => [...list.filter((b) => b.id !== updated.id), updated])
+    // Cancelling moves a booking to the later group, which shifts offsets: drop in-flight "show older"
+    // requests and refetch page 0 quietly. The swap above stays on screen until the fresh page arrives.
+    generation.current++
+    setLoadingMore(false)
+    bookings.reload()
   }
 
   return (
@@ -54,6 +107,8 @@ export function MyTicketsPage() {
         <h1 className="text-6xl font-extrabold">{t.myTickets.title}</h1>
         <p className="mt-2 text-ink-soft">{t.myTickets.intro}</p>
       </div>
+
+      {bookings.error && <ApiErrorNotice error={bookings.error} onRetry={bookings.reload} />}
 
       {all.length === 0 && (
         <EmptyState title={t.myTickets.emptyTitle}>
@@ -98,6 +153,18 @@ export function MyTicketsPage() {
             <TicketStub key={booking.id} booking={booking} />
           ))}
         </TicketSection>
+      )}
+
+      {hasMore && (
+        <div className="space-y-4 text-center">
+          {loadMoreError !== null ? (
+            <ApiErrorNotice error={loadMoreError} onRetry={loadMore} />
+          ) : (
+            <button type="button" className="btn btn-quiet" onClick={loadMore} disabled={loadingMore} aria-busy={loadingMore}>
+              {loadingMore ? t.common.loading : t.myTickets.showMore}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )

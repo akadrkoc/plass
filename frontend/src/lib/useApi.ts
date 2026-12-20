@@ -37,7 +37,16 @@ export function useApi<T>(key: string, load: () => Promise<T>) {
   }, [key, version])
 
   const reload = useCallback(() => setVersion((v) => v + 1), [])
-  const setData = useCallback((data: T) => setState({ data, error: undefined, loading: false }), [])
+  // Like React's setState: pass a value, or a function of the latest data so overlapping updates compose.
+  const setData = useCallback(
+    (next: T | ((previous: T | undefined) => T | undefined)) =>
+      setState((previous) => ({
+        data: typeof next === 'function' ? (next as (previous: T | undefined) => T | undefined)(previous.data) : next,
+        error: undefined,
+        loading: false,
+      })),
+    [],
+  )
 
   return { ...state, reload, setData }
 }

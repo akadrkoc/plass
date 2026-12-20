@@ -20,4 +20,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
      */
     @Query(value = "select * from users where id = :id for no key update nowait", nativeQuery = true)
     Optional<User> lockForHold(@Param("id") Long id);
+
+    /** Role only, by primary key: used to re-check admins on every /api/admin request. */
+    @Query("select u.role from User u where u.id = :id")
+    Optional<Role> findRoleById(@Param("id") Long id);
 }

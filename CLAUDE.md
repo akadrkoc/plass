@@ -10,7 +10,7 @@ The core problem: **two people must never get the same seat, and money must neve
 ## Architecture
 
 ```
-backend/   Java 21, Spring Boot 4.1 (Web MVC, Data JPA / Hibernate 7, Validation, Security 7, Actuator)
+backend/   Java 21, Spring Boot 4 (Web MVC, Data JPA / Hibernate 7, Validation, Security 7, Actuator)
            PostgreSQL 17, Flyway, springdoc-openapi. Tests: JUnit 5, Mockito, AssertJ, MockMvc, Testcontainers
 frontend/  React 19, TypeScript, Vite, React Router, Tailwind CSS 4. No test runner; lint + type check only
 docker-compose.yml   db (postgres) + backend (:8080) + frontend (unprivileged nginx, :3000 → 8080; proxies /api,
@@ -26,7 +26,7 @@ Backend packages (`backend/src/main/java/com/plass/`), one package per feature:
 | Package | Contents |
 | --- | --- |
 | `auth` | register/login, `TokenService` (HS256 JWT, 8h, issuer `plass`) |
-| `config` | `SecurityConfig` (stateless, OAuth2 resource server, `roles` claim → `ROLE_*`), `JwtProperties`, `AppConfig` (Clock etc.) |
+| `config` | `SecurityConfig` (stateless, OAuth2 resource server, `roles` claim → `ROLE_*`), `AdminAuthorizationManager` (`/api/admin/**` needs ADMIN in the token *and* in the database, re-read per request; deny → 403), `JwtProperties`, `AppConfig` (Clock etc.) |
 | `booking` | `Booking` (`@Version`), `BookingService` (hold → pay → cancel), `BookingExpiryJob`, `BookingRepository` |
 | `event` | `Event`, `Seat` (`@Version`), `SeatLayout` (tiers from venue plan), search specs |
 | `payment` | `PaymentGateway` (simulated), refund outbox: `RefundOutbox`, `RefundClaims`, `RefundProcessor`, `RefundRetryJob`, `RefundListener` (`AFTER_COMMIT`) |

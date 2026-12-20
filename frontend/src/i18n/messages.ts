@@ -160,6 +160,7 @@ const en = {
   },
   myTickets: {
     loading: 'Loading your tickets',
+    showMore: 'Show older tickets',
     title: 'My tickets',
     intro: 'Show the code on the stub at the entrance.',
     emptyTitle: 'No tickets yet',
@@ -204,6 +205,7 @@ const en = {
   },
   admin: {
     title: 'Organiser',
+    showMore: 'Show more events',
     dashboard: 'Dashboard',
     events: 'Events',
     venues: 'Venues',
@@ -497,6 +499,7 @@ const nb: Messages = {
   },
   myTickets: {
     loading: 'Laster billettene dine',
+    showMore: 'Vis eldre billetter',
     title: 'Mine billetter',
     intro: 'Vis koden på billetten ved inngangen.',
     emptyTitle: 'Ingen billetter ennå',
@@ -541,6 +544,7 @@ const nb: Messages = {
   },
   admin: {
     title: 'Arrangør',
+    showMore: 'Vis flere arrangementer',
     dashboard: 'Oversikt',
     events: 'Arrangementer',
     venues: 'Spillesteder',

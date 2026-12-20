@@ -50,7 +50,7 @@ export const api = {
   },
   bookings: {
     hold: (eventId: number, seatIds: number[]) => http.post<Booking>('/bookings', { eventId, seatIds }),
-    mine: () => http.get<Booking[]>('/bookings'),
+    mine: (page = 0, size = 20) => http.get<Page<Booking>>(`/bookings${query({ page, size })}`),
     get: (id: number) => http.get<Booking>(`/bookings/${id}`),
     pay: (id: number) => http.post<Booking>(`/bookings/${id}/pay`),
     cancel: (id: number) => http.post<Booking>(`/bookings/${id}/cancel`),

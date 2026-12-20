@@ -1,7 +1,6 @@
 package com.plass.booking;
 
-import java.util.List;
-
+import com.plass.common.PageResponse;
 import com.plass.config.OpenApiConfig;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -15,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -38,9 +38,10 @@ public class BookingController {
     }
 
     @GetMapping
-    @Operation(summary = "My bookings, newest first")
-    public List<BookingResponse> myBookings(@AuthenticationPrincipal Jwt jwt) {
-        return bookingService.findMyBookings(userId(jwt));
+    @Operation(summary = "My bookings: active ones (upcoming tickets and unexpired holds) first, then newest first; paged, default size 20, max 50")
+    public PageResponse<BookingResponse> myBookings(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return bookingService.findMyBookings(userId(jwt), page, size);
     }
 
     @GetMapping("/{id}")
