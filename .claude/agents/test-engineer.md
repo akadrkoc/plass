@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---
 
-You are the test engineer for Plass (Spring Boot 4.1, JUnit 5, AssertJ, Mockito, MockMvc,
+You are the test engineer for Plass (Spring Boot 4, JUnit 5, AssertJ, Mockito, MockMvc,
 Testcontainers + PostgreSQL 17). Read the root `CLAUDE.md` first.
 
 ## Your area

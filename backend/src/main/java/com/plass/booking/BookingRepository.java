@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -16,8 +17,25 @@ import org.springframework.data.repository.query.Param;
 
 public interface BookingRepository extends JpaRepository<Booking, Long> {
 
+    // Active bookings first (paid tickets for future events, unexpired holds) so upcoming tickets are
+    // always on page 0. Rows only move from the active group to the later one (a hold expires, an event
+    // starts, a cancel), which shifts later rows up, so offset paging can SKIP a row, not only duplicate
+    // one, until the list is reloaded. The frontend reloads page 0 after a user cancel; a hold expiring or
+    // an event starting while the page is open can still hide one row until reload. Accepted: display
+    // only (keyset paging would avoid it).
+    // To-one graph only: a collection fetch join with a Page would paginate in memory. Items and seats are
+    // batch-loaded (hibernate.default_batch_fetch_size). Pass an unsorted Pageable: the order is in the query.
     @EntityGraph(attributePaths = {"event", "event.venue"})
-    List<Booking> findByUserIdOrderByCreatedAtDesc(Long userId);
+    @Query(value = """
+            select b from Booking b where b.user.id = :userId
+            order by case
+                when (b.status = com.plass.booking.BookingStatus.CONFIRMED and b.event.startsAt > :now)
+                  or (b.status = com.plass.booking.BookingStatus.PENDING and b.expiresAt > :now)
+                then 0 else 1 end,
+              b.createdAt desc, b.id desc
+            """,
+            countQuery = "select count(b) from Booking b where b.user.id = :userId")
+    Page<Booking> findByUserId(@Param("userId") Long userId, @Param("now") Instant now, Pageable pageable);
 
     @EntityGraph(attributePaths = {"event", "event.venue"})
     Optional<Booking> findWithEventById(Long id);

@@ -88,7 +88,7 @@ class BookingServerTimeApiTest extends IntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        List<String> times = JsonPath.read(body, "$[*].serverTime");
+        List<String> times = JsonPath.read(body, "$.content[*].serverTime");
         assertThat(times).hasSize(2).allSatisfy(
                 time -> assertThat(Instant.parse(time)).isEqualTo(start.plus(Duration.ofMinutes(2))));
     }

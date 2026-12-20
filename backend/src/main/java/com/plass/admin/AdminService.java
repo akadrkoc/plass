@@ -59,7 +59,7 @@ public class AdminService {
     @Transactional(readOnly = true)
     public PageResponse<AdminEventResponse> listEvents(int page, int size) {
         Page<Event> events = eventRepository.findAllBy(
-                PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, 100), Sort.by("startsAt").descending()));
+                PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, 100), Sort.by(Sort.Order.desc("startsAt"), Sort.Order.desc("id"))));
         List<Long> ids = events.getContent().stream().map(Event::getId).toList();
         Map<Long, SeatCounts> counts = eventService.seatCountsFor(ids);
         Map<Long, BigDecimal> revenue = revenueFor(ids);

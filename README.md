@@ -21,13 +21,15 @@ The main engineering problem is the one every real box office has: **two people 
 - Interactive seat map with three price tiers; refreshes every 10 seconds, and seats someone else takes drop out of your selection
 - Two-step checkout: seats are **held for 10 minutes**, then paid (payment is simulated)
 - Unpaid holds expire automatically and the seats go back on sale
-- "My tickets" with QR codes; paid tickets can be cancelled (and refunded) until 24 hours before the show
+- "My tickets" with QR codes (current holds and upcoming tickets are listed first, older ones load on demand); paid tickets can be cancelled (and refunded) until 24 hours before the show
+- The seat map works with the keyboard (one tab stop, arrow keys move between seats), and the price tiers can be told apart without colour
 
 **Organisers (ADMIN role)**
 - Dashboard: revenue, tickets sold, a 14-day sales chart and the latest bookings
 - Create venues with a seating plan (rows × seats per row)
-- Create events; seats are generated from the venue plan (front rows VIP, then Premium, then Standard)
+- Create events (the form takes Oslo time whatever the browser's time zone is); seats are generated from the venue plan (front rows VIP, then Premium, then Standard)
 - Cancel an event before it starts, which cancels and refunds every booking for it
+- The event list loads more on demand
 
 ## How double booking is prevented
 
@@ -48,18 +50,24 @@ stateDiagram-v2
 2. **Consistent lock order.** `hibernate.order_updates=true` writes rows in primary-key order, so two
    overlapping selections can't deadlock each other.
 3. **Hold, then pay.** A booking starts as `PENDING` with an `expiresAt`. A scheduled job
-   (`BookingExpiryJob`) releases overdue holds. `Booking` also has a `@Version`, so "user pays" and
-   "hold expires" can't both win.
-   Cancelling an event locks the event row, so a hold made during the cancel is either included or refused.
-4. **Proven by a test.** `BookingConcurrencyTest` starts 20 threads that try to hold the same seat at
+   (`BookingExpiryJob`) releases overdue holds. Pay, expiry and user cancel each lock the booking row
+   (`SELECT ... FOR UPDATE`) and re-check its status, so "user pays" and "hold expires"
+   can't both win. Cancelling an event first locks the event row, then the active bookings; a hold takes
+   a share lock on its event (then the user's row), so a hold made during a cancel is either included or
+   refused. Lock waits are bounded (`app.db.lock-timeout`) and answer `409 TRY_AGAIN`.
+4. **Money moves once.** Because `pay()` holds the booking lock and re-checks `PENDING` before charging, a
+   booking is never charged twice. Refunds only go through the outbox (see Design decisions). Per-user
+   limits (3 active holds, 6 seats per event) are checked under a lock on the user's row.
+5. **Proven by tests.** `BookingConcurrencyTest` starts 20 threads that try to hold the same seat at
    the same moment against a real PostgreSQL database (Testcontainers) and asserts that **exactly one**
-   succeeds. A second test checks that different seats can still be booked in parallel.
+   succeeds. Other tests there check that different seats can still be booked in parallel, that
+   simultaneous pay clicks charge once, and that cancelling an event while people pay refunds every charge.
 
 ## Tech stack
 
 | Layer | Technology |
 | --- | --- |
-| Backend | Java 21, Spring Boot 4.1, Spring Web MVC, Spring Data JPA (Hibernate 7), Bean Validation |
+| Backend | Java 21, Spring Boot 4, Spring Web MVC, Spring Data JPA (Hibernate 7), Bean Validation |
 | Security | Spring Security 7, stateless JWT (HS256) via the OAuth2 resource server, BCrypt |
 | Database | PostgreSQL 17, Flyway migrations |
 | API docs | springdoc-openapi (Swagger UI) |
@@ -165,15 +173,21 @@ cd backend && ./mvnw verify
 
 | Test | What it checks |
 | --- | --- |
-| `BookingTest` | The booking state machine (hold, pay, expire, cancel) as pure unit tests |
-| `BookingServiceTest` | Business rules with mocked repositories: seat limit, closed events, taken seats, lost races, expired holds |
-| `SeatLayoutTest` | Seat generation and price tiers |
-| `BookingConcurrencyTest` | 20 simultaneous requests for one seat: exactly one wins |
-| `BookingFlowTest` | Full checkout on PostgreSQL: replace a hold, expire it, cancellation rules, privacy |
-| `AuthApiTest`, `EventApiTest`, `AdminApiTest` | The HTTP API end to end: validation errors, 401 vs 403, problem-detail responses |
+| `BookingConcurrencyTest` | 20 simultaneous requests for one seat: exactly one wins; simultaneous pay clicks charge once; event cancel versus holds, payments and other cancels |
+| `DoubleCancelConcurrencyTest` | Parallel cancels of one ticket: exactly one wins and the charge is refunded once |
+| `BookingLimitsTest` | Per-user limits: 3 active holds, 6 seats per event, replacing a hold |
+| `BookingTimeBoundariesTest` | The exact millisecond a hold expires and the 24-hour cancellation cutoff, with a frozen clock |
+| `BookingExpiryJobTest` | One failing hold does not stop the expiry job from releasing the others |
+| `BookingRefundTest` | Refunds only after a cancel is saved; a charge is refunded when pay rolls back |
+| `RefundOutboxTest` | The refund outbox: retries with backoff, one refund per charge, give-up after 10 attempts |
+| `LockTimeoutTest` | A request that cannot get a database lock quickly answers `409 TRY_AGAIN` instead of hanging |
+| `LoginThrottleApiTest` | 5 failed logins per account give `429 LOGIN_THROTTLED`, the same for unknown emails |
+| `AdminRolesApiTest` | Every `/api/admin` route: 401 without a token, 403 for a plain user; a demoted or deleted admin with a still-valid token gets 403 |
+| `ApiErrorCodesTest` | Every error is problem+json with a stable `code` |
+| and more | State machine and service unit tests, auth, events, pagination, seeding, payment gateway |
 
 Integration tests use Testcontainers, so Docker must be running. Without Docker they are skipped and
-only the unit tests run. CI runs everything on every push.
+only the unit tests run. CI runs everything on every push and fails if any test is skipped.
 
 ```bash
 cd frontend && npm run lint && npm run build
@@ -187,11 +201,14 @@ cd frontend && npm run lint && npm run build
 | GET | `/api/auth/me` | user | Current user |
 | GET | `/api/events?q=&city=&category=&page=&size=` | public | Search upcoming events |
 | GET | `/api/events/{id}`, `/api/events/{id}/seats` | public | Event details and seat map |
+| GET | `/api/events/booking-rules` | public | Booking limits: seats per booking and per user per event, hold duration, cancellation cutoff |
 | POST | `/api/bookings` | user | Hold seats (`{eventId, seatIds}`) |
-| GET | `/api/bookings`, `/api/bookings/{id}` | user | My bookings |
+| GET | `/api/bookings?page=&size=`, `/api/bookings/{id}` | user | My bookings (active first, then newest first; paginated: default 20, max 50) |
 | POST | `/api/bookings/{id}/pay`, `/api/bookings/{id}/cancel` | user | Pay or cancel |
-| GET | `/api/admin/dashboard`, `/api/admin/events` | admin | Sales figures |
+| GET | `/api/admin/dashboard`, `/api/admin/events?page=&size=`, `/api/admin/venues` | admin | Sales figures; event list is paginated; venues |
 | POST | `/api/admin/venues`, `/api/admin/events`, `/api/admin/events/{id}/cancel` | admin | Manage the programme |
+
+Admin routes need an `ADMIN` role in the token **and** in the database, which is re-checked on every request: a demoted or deleted admin gets `403` even with a still-valid 8-hour token.
 
 Errors follow [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details plus a stable `code`:
 
@@ -253,5 +270,4 @@ services coordinate transactions.
 - Real payment provider with webhooks and idempotency keys
 - Push seat updates over WebSocket or Server-Sent Events instead of polling
 - Refresh tokens in an httpOnly cookie instead of a token in `localStorage`
-- Rate limiting on login and booking endpoints
 - E-mail tickets via an outbox table and a background worker

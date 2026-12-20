@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import com.plass.common.ApiException;
+import com.plass.common.PageResponse;
 import com.plass.event.Event;
 import com.plass.event.EventRepository;
 import com.plass.event.Seat;
@@ -43,6 +44,8 @@ import org.springframework.util.Assert;
  */
 @Service
 public class BookingService {
+
+    private static final int MAX_PAGE_SIZE = 50;
 
     private final BookingRepository bookingRepository;
     private final EventRepository eventRepository;
@@ -206,11 +209,11 @@ public class BookingService {
     }
 
     @Transactional(readOnly = true)
-    public List<BookingResponse> findMyBookings(Long userId) {
+    public PageResponse<BookingResponse> findMyBookings(Long userId, int page, int size) {
         Instant now = Instant.now(clock);
-        return bookingRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-                .map(booking -> BookingResponse.from(booking, isCancellable(booking, now), now))
-                .toList();
+        PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, MAX_PAGE_SIZE));
+        return PageResponse.of(bookingRepository.findByUserId(userId, now, pageable),
+                booking -> BookingResponse.from(booking, isCancellable(booking, now), now));
     }
 
     @Transactional(readOnly = true)
